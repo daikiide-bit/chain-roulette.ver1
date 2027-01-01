@@ -1003,7 +1003,7 @@
       document.body.classList.remove('fx-title');
       setTimeout(() => d.remove(), 950);
     },
-    clear() { layer.textContent = ''; document.body.classList.remove('fx-title', 'fx-up'); },
+    clear() { layer.textContent = ''; document.body.classList.remove('fx-title', 'fx-up', 'fx-crack'); },
   };
   /** 端末のフォントで実際の幅を測り、縁取りと傾きを含めて画面に収まる大きさにする。数字は一番広い 8 で測る */
   function fitLine(l, size) {
@@ -1094,7 +1094,7 @@
         text.clear();
         if (name !== 'branch' || skipped) dim('#000', 0, skipped ? 0 : 0.2);      // 分岐のあとは、暗いまま結果の演出へつなぐ
         freeze(false);
-        if (skipped) { SFX.silence(); FX.clear(); }
+        if (skipped) { SFX.silence(); FX.clear(); link = null; }
         // この演出が見せるべき最終状態へ揃える
         if (c.finish) c.finish();
         else {
@@ -1210,6 +1210,7 @@
     /** 題字を画面の中央に大きく置く */
     v.place = () => {
       const cs = getComputedStyle($('app')), W = v.W = FX.W, H = v.H = FX.H, wide = v.wide = W > H && H < 560;
+      el.classList.toggle('wide', wide);
       v.safeT = parseFloat(cs.paddingTop) || 0; v.safeB = Math.max(12, parseFloat(cs.paddingBottom) || 0);
       const tw = v.tw = Math.min(W * 0.92, H * (wide ? 1.5 : 0.62), 560), th = v.th = (tw * vb[3]) / vb[2];
       v.ty = H * (wide ? 0.42 : 0.44) - th / 2;
@@ -1225,6 +1226,7 @@
       Object.assign(stakes.style, { left: '12px', width: `${col - 24}px`, top: `${foot - stakeH}px`, maxWidth: '460px', marginLeft: `${Math.max(0, (col - 24 - 460) / 2)}px` });
       const room = wide ? { x: col, y: safeT + 8, w: W - col - 12, h: foot - safeT - 8 } : { x: 0, y: top, w: W, h: foot - stakeH - 8 - askH - top };
       const s = v.k = Math.min((room.w - 10) / (bw * (sh.zoom || 1)), room.h / (bh * (wide ? sh.zoom || 1 : 1)), 1.35);
+      v.roomW = room.w;
       v.x = room.x + (room.w - bw * s) / 2;
       v.y = room.y + (room.h - bh * s) * (wide ? 0.5 : 0.45);
       Object.assign(board.style, { left: `${v.x}px`, top: `${v.y}px`, width: `${bw}px`, height: `${bh}px` });
@@ -1235,12 +1237,19 @@
       for (const n of stakes.children) fit(n);
     };
     /** 画面の向きや大きさが変わったとき */
-    v.again = () => { title.style.transition = 'none'; title.style.transform = ''; v.place(); if (v.opened) v.open(); };
+    v.again = () => { title.style.transition = 'none'; title.style.transform = ''; v.place(); if (v.opened) v.open(); if (v.lifted) v.lift(); };
     v.place();
     /** 盤面の拡大。ox, oy は拡大の中心（盤面の座標） */
-    v.zoom = (z, ox, oy) => { if (reduced.matches) z = 1; board.style.transform = `translate(${(1 - z) * ox * v.k}px,${(1 - z) * oy * v.k}px) scale(${v.k * z})`; };
-    /** 盤面の座標を画面の座標へ */
-    v.at = (x, y) => ({ x: v.x + x * v.k, y: v.y + y * v.k });
+    v.zoom = (z, ox, oy) => { if (reduced.matches) z = 1; v.view((1 - z) * ox * v.k, (1 - z) * oy * v.k, z); };
+    /** カメラ。盤面の高さ cy を、盤面があった場所の中央に映す */
+    v.look = (z, cy) => { if (reduced.matches) { z = 1; cy = bh / 2; } v.view((bw / 2) * (1 - z) * v.k, (bh / 2 - cy * z) * v.k, z); };
+    v.view = (x, y, z) => { v.cam = { x, y, z }; board.style.transform = `translate(${x}px,${y}px) scale(${v.k * z})`; };
+    /** 盤面が、点 (px, py) へ吸い込まれて消える */
+    v.suck = (u, from, px, py) => { const z = from.z * (1 - u), d = (from.z - z) * v.k; v.view(from.x + px * d, from.y + py * d, z); };
+    /** 盤面の座標を、今映っている画面の座標へ */
+    v.at = (x, y) => ({ x: v.x + v.cam.x + x * v.k * v.cam.z, y: v.y + v.cam.y + y * v.k * v.cam.z });
+    /** 指示の文字を、題字があった画面の上へ移す（縦画面） */
+    v.lift = () => { v.lifted = true; if (!v.wide) ask.style.top = `${v.safeT + v.H * 0.035}px`; };
     v.say = (t, cls) => { ask.className = `sv-ask ${cls || ''}`; ask.textContent = t; if (cls) { void ask.offsetWidth; ask.classList.add('pop'); } };
     return v;
   }
@@ -1285,35 +1294,29 @@
         w, h, html, V, D, pos: bounce, ask: 'タップでSTOP!', label: 'タップで光の枠を止める', zoom: 1.1,
         init(stage) { v = stage; cards = [...v.board.querySelectorAll('.pn')]; mark = v.board.querySelector('.pn-mark'); },
         move,
-        run(s, x0, hit, at, during, R, reveal, end) {
+        run(s, x0, hit, at, during, R, reveal, close) {
           const x1 = clearOf(split, hit, x0), goal = s + D + (x1 - x0) * (Math.floor(s + D) % 2 ? -1 : 1), stop = R + 0.1 + T;      // 補正は、滑り出す前の移動量に入れておく
           during(R + 0.1, T, (u) => move(s + (goal - s) * easeOut(u)));
           at(stop - 0.6, () => { SFX.silence(); SFX.heart(1); vibrate(40); });
           at(stop - 0.2, () => { SFX.heart(1.2); vibrate(60); });
           during(stop - 0.6, 0.6, (u) => v.zoom(1 + 0.1 * u, w / 2, h / 2));
-          const card = cards.find((n) => Number(n.dataset.i) === hit), cw = (split[hit] / 1000) * w, cx = (split.slice(0, hit).reduce((a, b) => a + b, 0) / 1000) * w + cw / 2, y = 125;
-          at(stop + 0.1, () => {
+          const card = cards.find((n) => Number(n.dataset.i) === hit), cw = (split[hit] / 1000) * w, left = (split.slice(0, hit).reduce((a, b) => a + b, 0) / 1000) * w, px = x1 * w, y = 125;
+          // 止まった針が札に突き刺さり、そこからひびが入る。このあと同じ点から、画面全体が割れる
+          at(stop + 0.08, () => {
             for (const n of cards) if (n !== card) n.style.opacity = 0.16;
             card.classList.add('hit');
-            reveal(v.at(cx, y));
-            if (hit === 0) { const f = document.createElement('div'); f.className = 'pn-full'; v.board.after(f); v.full = f; } else mark.style.opacity = 0;
-            if (hit === 1) card.insertAdjacentHTML('beforeend', `<svg class="pn-crack" viewBox="0 0 ${cw} 200"><path d="${crackPath(cw / 2, 100, 8, 150)}"/></svg>`);
+            mark.classList.add('stab');
+            reveal(v.at(px, y));
+            if (hit < 2) { card.insertAdjacentHTML('beforeend', `<svg class="pn-crack" viewBox="0 0 ${cw} 200"><path d="${crackPath(px - left, 100, 9, 90)}"/></svg>`); SFX.crack(); }
           });
-          if (hit === 0) during(stop + 0.1, 0.42, (u) => {      // 札がめくれて、画面いっぱいに広がる
-            const e = easeOut(u), a = v.at(cx, y), kx = (cw * v.k) / v.W, ky = (200 * v.k) / v.H, turn = reduced.matches ? 1 : Math.abs(Math.cos(u * Math.PI));
-            card.style.transform = `scaleX(${turn})`;
-            v.full.style.transform = `translate(${(a.x - v.W / 2) * (1 - e)}px,${(a.y - v.H / 2) * (1 - e)}px) scale(${(kx + (1 - kx) * e) * Math.max(0.02, turn)},${ky + (1 - ky) * e})`;
-          });
-          if (hit === 1) { at(stop + 0.24, () => { SFX.crack(); FX.shake(10); }); }
-          if (hit === 2) during(stop + 0.3, 0.55, (u) => { card.style.transform = `translateY(${u * u * 260}px) rotate(${reduced.matches ? 0 : u * 14}deg)`; card.style.opacity = 1 - u * u; });
-          end(stop + 0.95);
+          close(stop + 0.62, px, y);
         },
       };
     },
   };
-  /* ---- 緑：連打突破。1打目で位置が決まり、扉を叩き続ける ---- */
+  /* ---- 緑：連打突破。1打目の勢いで針が走り、最後の一撃で止まる ---- */
   SHOWS.door = (split, c) => {
-    const w = 320, h = 344, V = reduced.matches ? 0.7 : 1.5, T = 0.9, D = (V * T) / 3, MASH = 1.8, STAGES = 7;
+    const w = 320, h = 344, V = reduced.matches ? 0.7 : 1.5, D = reduced.matches ? 0.9 : 1.45, MASH = 1.8, STAGES = 7;
     const DX = 42, DY = 4, DW = 236, DH = 262;      // 扉の位置と大きさ
     let v, meter, needle, door, cracks, glow, stage = 0, bonus = 0, seg = -1, from = 0;
     const parts = split.map((p, i) => {
@@ -1321,7 +1324,7 @@
       const a = 0.5 + from / 2000, b = a + p / 2000, m = (a + b) / 2, arc = (b - a) * 6.283 * 100, n = i < 2 ? 2 + i : 1.6, size = Math.min(26, (arc * 0.86) / n);
       from += p;
       const t = size < 10 ? '' : svgText(BRANCH_TEXT[i], `x="0" y="${size * 0.36}" font-size="${size}" fill="#fff" stroke="#1a0a24" stroke-width="4" transform="rotate(${m * 360 + 90}) translate(0 -98)"`);
-      return `<path d="${wedge(66, 130, a, b)}" fill="${['#9a3df0', '#e8203a', '#5d6a8b'][i]}" stroke="#fff" stroke-width="3"/>${t}`;
+      return `<path class="dr-q" data-i="${i}" d="${wedge(66, 130, a, b)}" fill="${['#9a3df0', '#e8203a', '#5d6a8b'][i]}" stroke="#fff" stroke-width="3"/>${t}`;
     }).join('');
     const rivet = (x, y) => `<circle cx="${x}" cy="${y}" r="4.5" fill="#e9d49a" stroke="#3b2a0a" stroke-width="1.5"/>`;
     const leaf = (x) => `<rect x="${x}" y="20" width="104" height="238" fill="url(#dA)" stroke="#0b1410" stroke-width="3"/>`
@@ -1330,14 +1333,14 @@
       + `<path d="M0 ${DH}V24L24 0H${DW - 24}L${DW} 24V${DH}Z" fill="url(#dC)" stroke="#241600" stroke-width="3"/>${leaf(14)}${leaf(118)}`
       + `<rect x="8" y="98" width="${DW - 16}" height="20" fill="url(#dC)" stroke="#241600" stroke-width="2"/><rect x="8" y="180" width="${DW - 16}" height="18" fill="url(#dC)" stroke="#241600" stroke-width="2"/>`
       + [20, 60, 100, 136, 176, 216].map((x) => rivet(x, 108) + rivet(x, 189)).join('') + `<circle cx="118" cy="148" r="26" fill="url(#dC)" stroke="#241600" stroke-width="3"/><path d="M118 132l5 11 12 1-9 8 3 12-11-6-11 6 3-12-9-8 12-1z" fill="#241600"/></svg>`;
-    const spots = [[118, 120], [70, 70], [168, 190], [60, 200], [180, 66], [118, 236], [118, 40]];
-    const html = `<div class="dr-glow"></div>${doorSvg}<svg class="dr-crack" viewBox="0 0 ${DW} ${DH}">${spots.map(([x, y], i) => { const d = crackPath(x, y, 6, 70 + i * 5, i); return `<g opacity="0"><path d="${d}" stroke="#07120d" stroke-width="7"/><path d="${d}" stroke="#eafff2" stroke-width="2.4"/></g>`; }).join('')}</svg>`
+    const HUB = 172;      // 叩き始めたあとの、針の軸の高さ。ひびは全部ここから伸びる
+    const html = `<div class="dr-glow"></div>${doorSvg}<svg class="dr-crack" viewBox="0 0 ${DW} ${DH}">${Array.from({ length: STAGES }, (_, i) => { const d = crackPath(118, HUB - DY, 3, 105 + i * 16, i * 0.9 + 0.5); return `<g opacity="0"><path d="${d}" stroke="#07120d" stroke-width="7"/><path d="${d}" stroke="#eafff2" stroke-width="2.4"/></g>`; }).join('')}</svg>`
       + `<div class="dr-meter"><svg viewBox="-140 -140 280 156"><path d="${wedge(0, 138, 0.49, 1.01)}" fill="#0b0f1c" stroke="#ffe08a" stroke-width="3"/>${parts}<circle r="17" fill="#ffe08a" stroke="#2b1700" stroke-width="4"/></svg><i></i></div>`;
     const turn = (x) => { needle.style.transform = `rotate(${x * 180 - 90}deg)`; };
     const move = (s) => {
       const x = bounce(s), i = L.branchAt(split, x);
       turn(x);
-      if (i !== seg) { seg = i; if (!meter.hid) SFX.tick(0.6); }
+      if (i !== seg) { seg = i; SFX.tick(0.5); }
     };
     const crack = (n, P) => {
       while (stage < Math.min(STAGES, n)) {
@@ -1346,23 +1349,23 @@
         SFX.crack(); SFX.impact((0.3 + 0.45 * k) * P); FX.shake((4 + 9 * k) * P); vibrate(25 + 45 * k);
         motion(door, [{ transform: `scale(${1 - 0.02 - 0.03 * k})` }, { transform: 'none' }], 130);
       }
-      if (!meter.done) glow.style.opacity = 0.1 + 0.4 * (stage / STAGES);
+      motion(meter, [{ scale: 0.9 }, { scale: 1 }], 130);
+      glow.style.opacity = 0.1 + 0.4 * (stage / STAGES);
     };
     return {
       w, h, html, V, D, pos: bounce, ask: '叩け!', label: 'タップで扉を叩く', press: MASH, move,
       init(stage0) { v = stage0; const b = v.board; meter = b.querySelector('.dr-meter'); needle = meter.querySelector('i'); door = b.querySelector('.dr'); cracks = [...b.querySelectorAll('.dr-crack g')]; glow = b.querySelector('.dr-glow'); },
       /** 2打目以降。ひびと音だけで、結果は変わらない */
       tap(P) { bonus++; SFX.impact(0.25 * P); vibrate(20); FX.shake(4); v.pulse(); crack(stage + (bonus % 2), P); },
-      run(s, x0, hit, at, during, R, reveal, end, P, press) {
+      run(s, x0, hit, at, during, R, reveal, close, P, press) {
         const x1 = clearOf(split, hit, x0), goal = s + D + (x1 - x0) * (Math.floor(s + D) % 2 ? -1 : 1), H = R + MASH, revive = hit === 0 && (c.revive === undefined ? c.want === undefined && Math.random() < 0.15 : c.revive);
+        const blow = H + 0.4, open = blow + (revive ? 1.25 : 0), run = open - R;      // 針は、扉が割れるその一撃でぴたりと止まる
         v.say('叩け!'); v.pulse = () => motion(v.ask, [{ transform: 'scale(1.35)' }, { transform: 'none' }], 120);
         crack(1, P);
-        meter.hid = true;
-        during(R, T, (u) => move(s + (goal - s) * easeOut(u)));
-        during(R, 0.2, (u) => { meter.style.transform = `translateY(${-60 * u}px) scale(${1 - 0.65 * u})`; meter.style.opacity = u < 1 ? 1 - u * 0.4 : 0; });      // 針が動いているうちに、扉の裏へ隠れる
+        during(R, run, (u) => move(s + (goal - s) * easeOut(u, (3 * run) / (MASH + 0.4))));
+        during(R, 0.2, (u) => { meter.style.transform = `translateY(${(HUB - 236) * u}px) scale(${1 - 0.3 * u})`; });      // メーターが扉の錠前になる
         for (let i = 1; i < STAGES - 1; i++) at(R + (i / (STAGES - 1)) * MASH, () => crack(i + 1, P));      // 叩かなくても進む
         at(H, () => { SFX.silence(); v.say(''); });
-        const blow = H + 0.4, open = blow + (revive ? 1.25 : 0.12);
         at(blow, () => { crack(STAGES, P); SFX.impact(1.1 * P); SFX.thunder(); FX.shake(17 * P); vibrate(120); });
         if (revive) {
           at(blow + 0.12, () => { press(open, () => { SFX.impact(0.3 * P); vibrate(30); FX.shake(5); }); SFX.silence(); v.el.classList.add('dark'); glow.style.opacity = 0; });
@@ -1370,69 +1373,74 @@
           at(blow + 0.8, () => { v.say('もう一撃!', 'more'); SFX.riser(0.4); });
           at(open - 0.02, () => v.el.classList.remove('dark'));
         }
-        const mid = v.at(DX + DW / 2, DY + DH / 2);
+        // 針の先。止まったここから、扉と画面が割れる
+        const a = (0.5 + x1 / 2) * 6.28319, px = w / 2 + Math.cos(a) * 98 * 0.7, py = HUB + Math.sin(a) * 98 * 0.7;
         at(open, () => {
-          meter.done = true;
-          reveal(mid);
-          // 1打目で決まった針の位置を見せる
-          turn(x1); meter.classList.add('small'); meter.style.opacity = 1; meter.style.transform = 'translateY(99px) scale(.5)';
-          if (hit === 0) {
-            const polys = [], nx = 4, ny = 5, p = (i, j) => { const q = v.at(DX + (DW * i) / nx, DY + (DH * j) / ny); return [q.x, q.y]; };
-            for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) polys.push([p(i, j), p(i + 1, j), p(i, j + 1)], [p(i + 1, j), p(i + 1, j + 1), p(i, j + 1)]);
-            FX.fling(polys, mid.x, mid.y, '#1f4637', '#ffe08a', 420, 1);
-            door.style.opacity = cracks[0].ownerSVGElement.style.opacity = 0;
-            glow.style.opacity = 1; SFX.shatter(); FX.rays(mid.x, mid.y, PURPLE, 0.9, 0.3);
-          } else if (hit === 1) { v.board.classList.add('bad'); SFX.crack(); }
-          else { SFX.down(); glow.style.opacity = 0; v.board.classList.add('off'); }
+          for (const q of meter.querySelectorAll('.dr-q')) if (Number(q.dataset.i) !== hit) q.style.opacity = 0.18;
+          v.board.classList.add(['good', 'bad', 'off'][hit]);
+          glow.style.opacity = hit === 2 ? 0 : 1;
+          reveal(v.at(px, py));
+          if (hit < 2) SFX.crack();
         });
-        if (!reduced.matches && hit < 2) during(open, 0.45, (u) => { if (hit) { const k = Math.sin(Math.min(1, u * 1.4) * Math.PI); v.zoom(1 - 0.13 * k, w / 2, h / 2); } else glow.style.transform = `scale(${1 + 1.4 * easeOut(u)})`; });
-        end(open + 0.95);
+        close(open + 0.5, px, py);
       },
     };
   };
 
-  /* ---- 赤：段階クルーン。玉が2つの皿を回り、入賞口をめざす ---- */
+  /* ---- 赤：段階クルーン。玉が皿を回って手前の穴に落ち、筒を通って次の皿へ出る ---- */
   SHOWS.croon = (split) => {
-    const w = 320, h = 452, FRONT = 0.25;      // FRONT: 1つ目の皿で玉が落ちる向き（手前）
-    const [pk, pr, pz] = split, pass = pk + pr, two = pr > 0 && pz > 0;
-    const FALL = 0.8, O1 = two ? 1.6 : 2.4, DROP = 0.35, O2 = 2.2, V = reduced.matches ? 0.25 : 0.42, D = V * (FALL + O1);
-    // 皿ごとの区画。[割合, 文字, 色]。片方の割合が 0 なら皿は1つ
-    const K = [pk, '確変', '#9a3df0'], REV = [pr, '逆払い', '#e8203a'], ZERO = [pz, '×0', '#4b5878'];
-    const dishes = two ? [{ y: 196, rx: 128, ry: 50, list: [[pass, '通過', '#c98a16'], ZERO] }, { y: 326, rx: 112, ry: 44, list: [K, REV] }]
-      : [{ y: 262, rx: 138, ry: 58, list: [K, pr > 0 ? REV : ZERO] }];
-    for (const d of dishes) { const all = d.list.reduce((a, q) => a + q[0], 0); d.split = d.list.map((q) => (q[0] / all) * 1000); }
-    const dishSvg = (d, n) => {
-      let a = 0;
-      const body = d.list.map(([, t, color], i) => {
-        const b = a + d.split[i] / 1000, m = (a + b) / 2, arc = (b - a) * 6.283 * 72, size = Math.min(27, (arc * 0.9) / (t.length === 3 ? 2.9 : t === '×0' ? 1.5 : 2.1));
-        // 広い区画は、皿がどの向きでも読めるように何度か書く
-        const times = b - a > 0.6 ? 3 : 1, out = `<path d="${wedge(30, 97, a, b)}" fill="${color}" stroke="#fff" stroke-width="${b - a > 0.99 ? 0 : 2.5}"/><path d="${wedge(46, 58, a + Math.min(0.02, (b - a) * 0.2), b - Math.min(0.02, (b - a) * 0.2))}" fill="#0a0312" fill-opacity=".75"/>`
-          + Array.from({ length: times }, (_, j) => size < 8 ? '' : svgText(t, `y="${size * 0.36}" font-size="${size}" fill="#fff" stroke="#160720" stroke-width="4" transform="rotate(${(times > 1 ? a + ((b - a) * (j + 0.5)) / times : m) * 360 - 90}) translate(0 77)"`)).join('');
-        a = b;
-        return out;
-      }).join('');
-      return `<svg class="cr-dish" data-n="${n}" viewBox="-100 -100 200 200" style="left:${160 - d.rx}px;top:${d.y - d.rx}px;width:${d.rx * 2}px;height:${d.rx * 2}px"><circle r="99" fill="#12061e"/>${body}<circle r="30" fill="url(#crM)" stroke="#ffe08a" stroke-width="3"/><path d="M0 -24L6 -6 24 0 6 6 0 24 -6 6 -24 0 -6 -6Z" fill="#5b3303" fill-opacity=".7"/></svg>`;
+    const FRONT = 0.25, HR = 60, HOLES = 8;      // FRONT: 玉が落ちる向き（手前）、HR: 穴の位置（皿の半径を100とする）、HOLES: 皿1枚の穴のおよその数
+    const [pk, pr, pz] = split, pass = pk + pr, two = pr > 0 && pz > 0, w = 320, h = two ? 474 : 420;
+    const FALL = 0.7, O1 = two ? 1.7 : 2.5, DROP = 0.62, O2 = 2.3, V = reduced.matches ? 0.25 : 0.42, D = V * (FALL + O1);
+    // 皿ごとの区画。[割合, 文字, 皿の色, 穴のふちの色]。片方の割合が 0 なら皿は1つ
+    const K = [pk, '確変', '#8a2be2', '#f0d4ff'], REV = [pr, '逆払い', '#d3152f', '#ffc9ce'], ZERO = [pz, '×0', '#3a4463', '#c3cce0'];
+    const dishes = two ? [{ y: 186, rx: 130, ry: 74, list: [[pass, '通過', '#0b7f9e', '#c9f6ff'], ZERO] }, { y: 376, rx: 122, ry: 68, list: [K, REV] }]
+      : [{ y: 290, rx: 142, ry: 88, list: [K, pr > 0 ? REV : ZERO] }];
+    for (const d of dishes) {
+      const all = d.list.reduce((a, q) => a + q[0], 0);
+      d.split = d.list.map((q) => (q[0] / all) * 1000);
+      d.count = d.split.map((p) => Math.max(1, Math.round((p / 1000) * HOLES)));      // 区画の広さに合わせた穴の数。区画の中に等間隔で並べる
+    }
+    /** 皿 d の区画 q で、位置 x から一番近い穴。{ j: 何番目, a: 皿の上の向き } */
+    const holeOf = (d, q, x) => {
+      const from = q ? d.split[0] / 1000 : 0, f = d.split[q] / 1000, n = d.count[q], j = Math.min(n - 1, Math.max(0, Math.floor(((x - from) / f) * n)));
+      return { j, a: from + ((j + 0.5) / n) * f };
     };
-    // 釘。玉は毎回同じ釘に当たって、1つ目の皿の決まった場所へ入る
-    const first = dishes[0], EXTRA1 = two ? 2.6 : 3.6, EXTRA2 = 3.2, span = first.y - first.ry - 34, rows = 5;
-    const pins = Array.from({ length: rows }, (_, r) => Array.from({ length: r % 2 ? 6 : 7 }, (_, i) => [160 + (i - (r % 2 ? 2.5 : 3)) * 36, 40 + (span * (r + 0.3)) / rows]));
-    const route = [[160, 16], [167, pins[0][3][1] - 9], [149, pins[1][2][1] - 9], [131, pins[2][2][1] - 9], [149, pins[3][2][1] - 9], [168, pins[4][3][1] - 9]];
-    const entry = FRONT + V * O1 + EXTRA1, ang = (a) => [Math.cos(a * 6.28319), Math.sin(a * 6.28319)], on = (d, a, r) => { const q = ang(a); return [160 + q[0] * d.rx * r, d.y + q[1] * d.ry * r]; };
-    route.push(on(first, entry, 0.93));
-    const bowl = (d) => `<ellipse cx="160" cy="${d.y + 13}" rx="${d.rx + 9}" ry="${d.ry + 9}" fill="#1c0a2c"/><ellipse cx="160" cy="${d.y + 5}" rx="${d.rx + 8}" ry="${d.ry + 8}" fill="url(#crG)" stroke="#3b2206" stroke-width="2"/><ellipse cx="160" cy="${d.y}" rx="${d.rx + 2}" ry="${d.ry + 2}" fill="#0b0212"/>`;
+    const dishSvg = (d) => {
+      let a = 0, face = '', holes = '';
+      d.list.forEach(([, t, color, lip], q) => {
+        const f = d.split[q] / 1000, n = d.count[q], arc = (f / n) * 6.283, r = Math.max(6, Math.min(14, arc * HR * 0.4)), size = Math.min(18, (arc * 86 * 0.92) / (t.length === 3 ? 2.9 : t === '×0' ? 1.5 : 2.1));
+        face += `<path class="cr-s" d="${wedge(30, 98, a, a + f)}" fill="${color}" stroke="#fff" stroke-width="${f > 0.99 ? 0 : 2}"/>`;
+        for (let j = 0; j < n; j++) {
+          holes += `<g class="cr-h" data-h="${q}-${j}" transform="rotate(${(a + ((j + 0.5) / n) * f) * 360 - 90})"><g transform="translate(0 ${HR})"><circle class="cr-on" r="${r + 8}" fill="#fff"/><circle r="${r + 3}" fill="${lip}"/><circle r="${r}" fill="#05010a"/><path d="M${-r * 0.8} ${r * 0.35}A${r} ${r} 0 0 0 ${r * 0.8} ${r * 0.35}" fill="none" stroke="${lip}" stroke-opacity=".45" stroke-width="2"/></g>`
+            + `${size < 7 ? '' : svgText(t, `y="${86 + size * 0.36}" font-size="${size}" fill="#fff" stroke="#0c0414" stroke-width="3.5"`)}</g>`;
+        }
+        a += f;
+      });
+      return `<svg class="cr-dish" viewBox="-100 -100 200 200" style="left:${160 - d.rx}px;top:${d.y - d.rx}px;width:${d.rx * 2}px;height:${d.rx * 2}px"><circle r="99" fill="#12061e"/>${face}${holes}<circle r="27" fill="url(#crM)" stroke="#ffe08a" stroke-width="3"/><path d="M0 -21L5 -5 21 0 5 5 0 21 -5 5 -21 0 -5 -5Z" fill="#5b3303" fill-opacity=".7"/></svg>`;
+    };
+    // 釘。玉は毎回同じ釘に当たって、1つ目の皿の奥の決まった場所へ入る
+    const first = dishes[0], top = first.y - first.ry - 22, rows = two ? 3 : 6, ENTRY = 0.69;
+    const pins = Array.from({ length: rows }, (_, r) => Array.from({ length: r % 2 ? 6 : 7 }, (_, i) => [160 + (i - (r % 2 ? 2.5 : 3)) * 36, 42 + ((top - 42) * r) / (rows - 1)]));
+    const ang = (a) => [Math.cos(a * 6.28319), Math.sin(a * 6.28319)], on = (d, a, r) => { const q = ang(a); return [160 + q[0] * d.rx * r, d.y + q[1] * d.ry * r]; };
+    const route = [[160, 16], ...pins.map((l, r) => (r % 2 ? [149, l[2][1] - 10] : r % 4 ? [131, l[2][1] - 10] : [167, l[3][1] - 10])), on(first, ENTRY, 0.93)];
+    /** 0〜1周のうち、向き a から b までの余り */
+    const rest = (a, b) => around(b - a);
+    const bowl = (d) => `<ellipse cx="160" cy="${d.y + 15}" rx="${d.rx + 9}" ry="${d.ry + 9}" fill="#1c0a2c"/><ellipse cx="160" cy="${d.y + 6}" rx="${d.rx + 8}" ry="${d.ry + 8}" fill="url(#crG)" stroke="#3b2206" stroke-width="2"/><ellipse cx="160" cy="${d.y}" rx="${d.rx + 2}" ry="${d.ry + 2}" fill="#0b0212"/>`;
+    const neck = first.y + first.ry;      // 1つ目の皿の手前のふち。その下に、次の皿へ玉を送る筒を付ける
     const back = `<svg class="cr-back" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="crG" x1="0" x2="1"><stop offset="0" stop-color="#7a4a08"/><stop offset=".25" stop-color="#ffe9a8"/><stop offset=".5" stop-color="#b97a1c"/><stop offset=".75" stop-color="#fff3c9"/><stop offset="1" stop-color="#6d4406"/></linearGradient><radialGradient id="crM" cx=".35" cy=".3"><stop offset="0" stop-color="#fff3c9"/><stop offset=".5" stop-color="#d0932a"/><stop offset="1" stop-color="#5f3a05"/></radialGradient><linearGradient id="crP" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#3b1060"/><stop offset="1" stop-color="#15041f"/></linearGradient></defs>`
       + `<rect x="3" y="3" width="${w - 6}" height="${h - 6}" rx="26" fill="url(#crP)" stroke="url(#crG)" stroke-width="6"/>`
       + `<path d="M146 6h28v16l-6 8h-16l-6-8z" fill="url(#crG)" stroke="#3b2206" stroke-width="2"/>`
       + pins.flat().map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3.6" fill="url(#crM)" stroke="#2b1700" stroke-width="1"/>`).join('')
-      + dishes.map(bowl).join('')
-      + `<path d="M112 398h96l-12 42h-72z" fill="#0b0212" stroke="url(#crG)" stroke-width="5"/>${svgText('確変', 'x="160" y="428" font-size="25" text-anchor="middle" fill="#e3b8ff"')}</svg>`;
-    const html = `${back}${dishes.map(dishSvg).join('')}<svg class="cr-mark" viewBox="0 0 30 24" style="left:145px;top:${first.y + first.ry + 13}px"><path d="M15 2L27 21H3Z" fill="#ffe95c" stroke="#2b1700" stroke-width="3"/></svg><div class="cr-glow"></div><div class="cr-ball"></div>`;
+      + (two ? `<path d="M112 ${neck}h96l-27 31v9h-42v-9z" fill="url(#crG)" stroke="#3b2206" stroke-width="2"/><ellipse cx="160" cy="${neck + 40}" rx="20" ry="5" fill="#05010a" stroke="#ffe9a8" stroke-width="2"/>` : '')
+      + dishes.map(bowl).join('') + '</svg>';
+    const html = `${back}${dishes.map(dishSvg).join('')}<svg class="cr-mark" viewBox="0 0 30 24" style="left:146px;top:${neck + 2}px;width:28px;height:22px"><path d="M15 2L27 21H3Z" fill="#ffe95c" stroke="#2b1700" stroke-width="3"/></svg><div class="cr-glow"></div><div class="cr-ball"></div>`;
     let v, ball, els, glow, spin2 = Math.random(), idle = 0, seg = -1;
     const tilt = (n, a) => { els[n].style.transform = `scaleY(${dishes[n].ry / dishes[n].rx}) rotate(${a * 360}deg)`; };
     const put = (p, k) => { ball.style.transform = `translate(${p[0]}px,${p[1]}px) scale(${k === undefined ? 1 : k})`; };
-    const W2 = reduced.matches ? -0.12 : -0.2;
+    const W2 = reduced.matches ? -0.12 : -0.2, smooth = (u) => u * u * (3 - 2 * u), mix = (a, b, u) => a + (b - a) * u;
     return {
-      w, h, html, V, D, pos: around, ask: 'タップで玉を落とす!', label: 'タップで玉を落とす', zoom: 1.15, tight: true,
+      w, h, html, V, D, pos: around, ask: 'タップで玉を落とす!', label: 'タップで玉を落とす', tight: true,
       init(stage) { v = stage; ball = v.board.querySelector('.cr-ball'); els = [...v.board.querySelectorAll('.cr-dish')]; glow = v.board.querySelector('.cr-glow'); },
       /** s は「1つ目の皿の、手前（▲）にある位置」。皿が回ると進む */
       move(s, dt) {
@@ -1442,64 +1450,75 @@
         const i = L.branchAt([...first.split, 0], around(s));
         if (i !== seg) { seg = i; SFX.tick(0.3); }
       },
-      run(s, x0, hit, at, during, R, reveal, end, P) {
-        const q1 = two ? (hit === 2 ? 1 : 0) : (hit ? 1 : 0), a1 = clearOf(first.split, q1, x0), LAND = FALL + O1;
-        const slip = (a1 - x0) / LAND;      // 線の上に見えないための補正。玉が落ち始める前に、皿の回る速さへ入れておく
-        const step = (route.length - 1) / FALL;
+      run(s, x0, hit, at, during, R, reveal, close, P) {
+        const q1 = two ? (hit === 2 ? 1 : 0) : (hit ? 1 : 0), h1 = holeOf(first, q1, x0), LAND = FALL + O1, T1 = R + LAND;
+        // 皿の回り方は変えない。玉のほうが、止まる位置 x0 から一番近い穴へ転がる
+        const extra1 = 2 + rest(FRONT + V * O1 + h1.a - x0, ENTRY), step = (route.length - 1) / FALL;
         for (let i = 1; i < route.length - 1; i++) at(R + i / step, () => { SFX.pin(i); FX.shake(1.5); });
         at(R + FALL, () => { SFX.pin(0); SFX.impact(0.3); });
         const ticks = (from, len, extra) => { for (let n = 1; n < extra * 3; n++) at(from + len * (1 - Math.pow(1 - n / (extra * 3), 1 / 2.4)), () => SFX.roll(n / (extra * 3))); };
-        ticks(R + FALL, O1, EXTRA1);
-        /** 皿 d の上を回る玉。a は皿の向き、u は進み具合、goal は皿の上で止まる位置 */
-        const orbit = (d, a, goal, extra, u) => put(on(d, a + goal + extra * Math.pow(1 - u, 2.4), 0.93 - 0.41 * Math.pow(clamp01((u - 0.72) / 0.28), 2)), 1 - 0.18 * u);
+        ticks(R + FALL, O1, extra1);
+        /** 皿 d の上を回る玉。a は皿の向き、goal は落ちる穴の向き。最後は穴のほうへ寄っていく */
+        const orbit = (d, a, goal, extra, u) => put(on(d, a + goal + extra * Math.pow(1 - u, 2.4), 0.93 - (0.93 - HR / 100) * Math.pow(clamp01((u - 0.7) / 0.3), 2)));
         during(R, LAND, (u) => {
-          const t = u * LAND, a = FRONT - (s + (V + slip) * t);
+          const t = u * LAND, a = FRONT - (s + V * t);
           tilt(0, a);
           if (t < FALL) {
-            const k = Math.min(route.length - 1.0001, t * step), i = Math.floor(k), f = k - i, A = route[i], B = route[i + 1], hop = i ? 10 : 0;
+            const k = Math.min(route.length - 1.0001, t * step), i = Math.floor(k), f = k - i, A = route[i], B = route[i + 1], hop = i ? 9 : 0;
             put([A[0] + (B[0] - A[0]) * f, A[1] + (B[1] - A[1]) * f * f - hop * 4 * f * (1 - f) * (1 - f)]);
-          } else orbit(first, a, a1, EXTRA1, (t - FALL) / O1);
+          } else orbit(first, a, h1.a, extra1, (t - FALL) / O1);
         });
-        const T1 = R + LAND, hearts = (t) => { at(t - 0.7, () => { SFX.silence(); SFX.heart(1); vibrate(40); }); at(t - 0.25, () => { SFX.heart(1.25); vibrate(60); }); };
-        const zoomTo = (d, from, len) => { at(from + len * 0.1, () => v.el.classList.add('near')); during(from, len, (u) => v.zoom(1 + 0.15 * u, w / 2, d.y)); };
-        /** 最後の発表。p は玉が止まった場所 */
-        const finale = (t, d, p) => {
-          const q = v.at(160, hit === 0 ? 410 : d.y);
-          if (hit === 0) {
-            const z = [160, 410];
-            during(t, 0.32, (u) => put([p[0] + (z[0] - p[0]) * u, p[1] + (z[1] - p[1]) * u * u - 26 * Math.sin(u * Math.PI)], 0.85));
-          } else during(t, 0.3, (u) => { put(p, 0.82 * (1 - u * (hit === 2 ? 1 : 0.35))); if (hit === 2) ball.style.opacity = 1 - u; });
-          at(t + (hit === 0 ? 0.32 : 0.12), () => {
-            glow.className = `cr-glow r${hit}`;
-            glow.style.top = `${(hit === 0 ? 410 : d.y) - 160}px`;
-            if (!v.wide) v.ask.style.top = `${v.at(0, first.y - first.ry - 74).y - 30}px`;      // 結果は、拡大した盤面の釘の上に重ねて大きく出す
-            v.ask.classList.add('big');
-            reveal(q);
-            if (hit === 0) { ball.style.opacity = 0; FX.burst({ x: q.x, y: q.y, n: 25, speed: 760 * P, colors: PURPLE, life: 1, size: 15, dir: -1.57, spread: 0.35 }); FX.rays(q.x, q.y, PURPLE, 0.9, 0.28); }
-            else if (hit === 1) SFX.crack();
-            else v.board.classList.add('off');
-          });
-          during(t + 0.12, 0.4, (u) => { glow.style.opacity = easeOut(u); });
-          end(t + (hit === 0 ? 1.2 : 1.05));
+        /* カメラ：玉がいる皿を大きく映し、玉と一緒に次の皿へ下りる */
+        const Z = dishes.map((d) => Math.min(1.6, (v.roomW - 6) / (2 * (d.rx + 10) * v.k), v.wide ? 1.2 : 9));
+        at(R + 0.25, () => { v.el.classList.add('near'); v.lift(); v.say(two ? '「通過」の穴へ!' : '「確変」の穴へ!', 'aim'); });
+        during(R + 0.3, 0.75, (u) => { const e = smooth(u); v.look(mix(1, Z[0], e), mix(h / 2, first.y, e)); });
+        const push = (z, d, t) => during(t - 0.9, 0.9, (u) => v.look(z * (1 + 0.07 * u), d.y));
+        const hearts = (t) => { at(t - 0.7, () => { SFX.silence(); SFX.heart(1); vibrate(40); }); at(t - 0.25, () => { SFX.heart(1.25); vibrate(60); }); };
+        /** 玉が n 枚目の皿の穴に落ちる。落ちた穴だけを光らせ、ほかを暗くする。dir(u) は落ちている間の皿の向き */
+        const sink = (t, n, q, hole, dir) => {
+          const d = dishes[n];
+          during(t, 0.24, (u) => { const p = on(d, dir(u) + hole.a, HR / 100); tilt(n, dir(u)); put([p[0], p[1] + 5 * u], 1 - 0.5 * u); ball.style.opacity = 1 - clamp01((u - 0.55) / 0.45); });
+          at(t + 0.06, () => { els[n].querySelector(`[data-h="${q}-${hole.j}"]`).classList.add('on'); els[n].classList.add('done'); SFX.pin(2); SFX.impact(0.5); });
         };
+        /** 最後の発表。落ちた穴から光があふれ、同じ穴から画面が割れる */
+        const finale = (t, n, q, hole, dir) => {
+          const d = dishes[n], p = on(d, dir(1) + hole.a, HR / 100);
+          sink(t, n, q, hole, dir);
+          at(t + 0.2, () => {
+            const o = v.at(p[0], p[1]);
+            glow.className = `cr-glow r${hit}`; glow.style.left = `${p[0] - 120}px`; glow.style.top = `${p[1] - 120}px`;
+            reveal(o);
+            if (hit === 0) { FX.burst({ x: o.x, y: o.y, n: 25, speed: 760 * P, colors: PURPLE, life: 1, size: 15, dir: -1.57, spread: 0.35 }); FX.rays(o.x, o.y, PURPLE, 0.9, 0.28); }
+          });
+          during(t + 0.2, 0.35, (u) => { glow.style.opacity = easeOut(u) * (hit === 2 ? 1 : 0.85); });
+          close(t + 0.85, p[0], p[1]);
+        };
+        const end1 = FRONT - (s + D), slow = (u) => end1 - V * 0.08 * easeOut(u);      // 玉が落ちるとき、皿も止まる
+        hearts(T1); push(Z[0], first, T1);
         if (!two || hit === 2) {      // 皿が1つのとき、または1つ目の皿で×0に落ちたとき
-          if (!two) { hearts(T1); zoomTo(first, R + FALL, O1); } else during(R, LAND, (u) => tilt(1, spin2 + W2 * u * LAND));
-          finale(T1, first, on(first, FRONT, 0.52));
+          if (two) during(R, LAND, (u) => tilt(1, spin2 + W2 * u * LAND));
+          finale(T1, 0, q1, h1, slow);
           return;
         }
-        const T2 = T1 + DROP, d2 = dishes[1], x2 = x0 / (pass / 1000), a2 = clearOf(d2.split, hit, x2), ENDT = LAND + DROP + O2, turn = (t) => spin2 + W2 * t;
-        const start = on(d2, turn(LAND + DROP) + a2 + EXTRA2, 0.93), p1 = on(first, FRONT, 0.52);
+        const T2 = T1 + DROP, d2 = dishes[1], h2 = holeOf(d2, hit, x0 / (pass / 1000)), ENDT = LAND + DROP + O2;
+        // 2つ目の皿の始まりの向きは毎回ばらばら。落ちるときに穴が手前へ来るよう、回る速さだけを最初から少し変える
+        const adj = around(FRONT - h2.a - spin2 - W2 * ENDT + 0.5) - 0.5, turn = (t) => spin2 + W2 * t + adj * smooth(t / ENDT);
         during(R, ENDT, (u) => tilt(1, turn(u * ENDT)));
-        during(T1, DROP + O2, (u) => tilt(0, FRONT - (s + D + a1 - x0) - V * 0.5 * u * (DROP + O2)));
-        at(T1, () => { v.say('突破!', 'more'); SFX.chain(4); SFX.impact(0.6 * P); FX.flash('#ffe08a', 0.4, 0.3); FX.shake(8 * P); vibrate([40, 30, 60]); const q = v.at(p1[0], p1[1]); FX.burst({ x: q.x, y: q.y, n: 20, speed: 380, colors: GOLD, life: 0.7, size: 12 }); });
-        during(T1, DROP, (u) => put([p1[0] + (start[0] - p1[0]) * u, p1[1] + (start[1] - p1[1]) * u * u], 0.85 + 0.15 * u));
-        at(T2, () => { SFX.pin(1); });
-        at(T2 + 0.45, () => v.say(''));
-        ticks(T2, O2, EXTRA2);
-        during(T2, O2, (u) => orbit(d2, turn(LAND + DROP + u * O2), a2, EXTRA2, u));
-        zoomTo(d2, T2, O2);
-        hearts(T2 + O2);
-        finale(T2 + O2, d2, on(d2, turn(ENDT) + a2, 0.52));
+        sink(T1, 0, 0, h1, slow);
+        at(T1 + 0.1, () => { v.say('通過!', 'more'); SFX.chain(4); FX.flash('#9ceeff', 0.4, 0.3); FX.shake(8 * P); vibrate([40, 30, 60]); const p = on(first, slow(1) + h1.a, HR / 100), o = v.at(p[0], p[1]); FX.burst({ x: o.x, y: o.y, n: 20, speed: 380, colors: GOLD, life: 0.7, size: 12 }); });
+        during(T1 + 0.16, 0.56, (u) => { const e = smooth(u); v.look(mix(Z[0] * 1.07, Z[1], e), mix(first.y, d2.y, e)); });
+        // 筒の口から出て、2つ目の皿の奥のふちへ落ちる
+        const mouth = [160, neck + 42], land = on(d2, 0.75, 0.93);
+        during(T1 + 0.36, DROP - 0.36, (u) => { ball.style.opacity = 1; put([mouth[0], mouth[1] + (land[1] - mouth[1]) * u * u], 0.8 + 0.2 * u); });
+        at(T1 + 0.36, () => SFX.pin(1));
+        at(T2, () => { SFX.pin(0); SFX.impact(0.25); });
+        at(T2 + 0.35, () => v.say('「確変」の穴へ!', 'aim'));
+        const extra2 = 2 + rest(turn(LAND + DROP) + h2.a, 0.75);
+        ticks(T2, O2, extra2);
+        during(T2, O2, (u) => orbit(d2, turn(LAND + DROP + u * O2), h2.a, extra2, u));
+        hearts(T2 + O2); push(Z[1], d2, T2 + O2);
+        const end2 = turn(ENDT);
+        finale(T2 + O2, 1, hit, h2, (u) => end2 + W2 * 0.08 * easeOut(u));
       },
     };
   };
@@ -1535,8 +1554,15 @@
         FX.burst({ x: W / 2, y: H * 0.44, n: 56, speed: 760 * P, colors: RAINBOW, life: 1.2, size: 17 });
       });
       at(1.4, () => FX.confetti(40, RAINBOW));
+      e.close(2.05, () => ({ x: FX.W / 2, y: FX.H * 0.44 }), 0);
     },
   });
+
+  /** 割れた破片の色（演出ごとの背景に合わせる） */
+  const FILL = { panel: '#3a1270', door: '#1f4637', croon: '#3b1060', notice: '#2a0b4a' };
+  /** 分岐の演出が残したひび { o: 起点, m: 網目, off: ひびを消す, fill }。次の演出は、これを割って始まる */
+  let link = null;
+  const breakLink = (k, edge, speed) => { k.off(); SFX.shatter(); FX.fling(k.m.polys, k.o.x, k.o.y, k.fill, edge, speed, 1.15); };
 
   const EFFECTS = {
     /* ---- レート決定。金額が高いほど派手、最高額は専用の虹色 ---- */
@@ -1592,6 +1618,7 @@
 
     /* ----「確変?!」：静止 → 青い巨大文字 → 緑・赤へ昇格 → 盤面 → タップ → 発表 ---- */
     branch(c, at, during, hold, more) {
+      link = null;
       const { show, split, plain } = L.showOf(c.before), sh = SHOWS[show](split, c), level = { door: 1, croon: 2 }[show] || 0;
       const colors = ['blue', 'green', 'red'].slice(0, level + 1), P = 1 + Math.min(6, Math.log2(c.before.mult)) * 0.09;      // P: 倍率が高いほど強くする
       const heat = plain ? '' : split[0] >= 800 ? '激アツ' : split[0] >= 600 ? 'チャンス' : '';
@@ -1602,6 +1629,23 @@
         FX.also(v.el);
         stage = v;
       };
+      /** 結末。止まった点 o から画面全体へひびが広がり、次の演出がその同じひびで割れるところから始まる。×0 は、その点へ吸い込まれて消える */
+      const close = (t, o, hit) => {
+        if (hit === 2) {
+          let from, p;
+          during(t, 0.36, (u) => { if (!from) { from = v.cam; p = o(); SFX.down(); } v.suck(u * u * 0.97, from, p.x, p.y); v.board.style.opacity = 1 - u * u; });
+          more.end(t + 0.38);
+          return;
+        }
+        at(t, () => {
+          const q = o(), m = FX.mesh(q.x, q.y, 13);
+          document.body.classList.add('fx-crack');      // ひびを、演出の画面より手前に出す
+          link = { o: q, m, off: FX.cracks(m, hit ? '#ff1f3d' : '#a53dff', 0.4, 0.3), fill: FILL[show] };
+          SFX.crack(); FX.shake(6); vibrate(40);
+        });
+        at(t + 0.2, () => { SFX.crack(); SFX.crack(); FX.shake(9); vibrate(40); });
+        more.end(t + 0.45);
+      };
       at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
       const step = (i) => {
         dim(['#000a1f', '#00150a', '#1c0006'][i], 0.93, i ? 0 : 0.12);
@@ -1609,7 +1653,7 @@
         v.svgs.forEach((n, k) => { n.style.opacity = k === i ? 1 : 0; });
         if (i) { SFX.chain(i * 3); motion(v.title, [{ transform: `scale(${1.12 + i * 0.08})` }, { transform: 'none' }], 240); }
       };
-      if (show === 'notice') { sh.play({ at, start, step, P, get v() { return v; } }); return 2.5; }
+      if (show === 'notice') { sh.play({ at, start, step, P, close, get v() { return v; } }); return 2.5; }
       at(0.3, () => { start(); step(0); sh.init(v); });
       for (let i = 1; i <= level; i++) at(0.3 + i * 0.28, () => step(i));
       if (heat) at(0.36 + level * 0.28, () => { v.heat.textContent = heat; v.heat.classList.add('on', `h${level}`); SFX.shimmer(); });
@@ -1639,33 +1683,33 @@
           if (hit === 0) SFX.fanfare(1 + Math.round(P * 2)); else if (hit === 1) SFX.lose(P); else SFX.down();
           FX.ring(o.x, o.y, color, 320 * P, 0.6, 22);
           FX.burst({ x: o.x, y: o.y, n: Math.min(75, Math.round((hit ? 50 : 60) * P)), speed: 480 * P, colors: [color, '#fff'], life: 0.9, size: 13 });
-        }, more.end, P, more.press);
+        }, (t, px, py) => close(t, () => (hit === 2 ? { x: px, y: py } : v.at(px, py)), hit), P, more.press);
       } });
       return Infinity;
     },
 
     /* ---- 確変突入（3.2秒）：脈打つ紫 → ひび → 粉砕 → 裏返り ---- */
     kakuhenEntry(c, at, during) {
-      const o = wheel.center(), m = FX.mesh(o.x, o.y, 13);
+      const k = c.link, o = k ? k.o : wheel.center(), m = k ? k.m : FX.mesh(o.x, o.y, 13), T = k ? 0 : 1.15;      // k: 分岐の演出で入ったひびを、そのまま割る
       let title, off = () => {};
-      at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
-      at(0.5, () => { dim('#08000f', 0.72, 0.5); off = FX.cracks(m, '#a53dff', 0.6, 0.4); SFX.crack(); vibrate(30); });
-      at(0.72, () => { SFX.crack(); vibrate(30); });
-      at(0.94, () => { SFX.crack(); SFX.crack(); vibrate(40); });
-      at(1.15, () => {
+      if (!k) at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
+      if (!k) at(0.5, () => { dim('#08000f', 0.72, 0.5); off = FX.cracks(m, '#a53dff', 0.6, 0.4); SFX.crack(); vibrate(30); });
+      if (!k) at(0.72, () => { SFX.crack(); vibrate(30); });
+      if (!k) at(0.94, () => { SFX.crack(); SFX.crack(); vibrate(40); });
+      at(T, () => {
         off(); freeze(false); wheel.unfocus(); dim('#1b0038', 0.5, 0);
-        FX.fling(m.polys, o.x, o.y, '#170530', '#dca3ff', 520, 1.15);
+        if (k) breakLink(k, '#dca3ff', 520); else { SFX.shatter(); FX.fling(m.polys, o.x, o.y, '#170530', '#dca3ff', 520, 1.15); }
         FX.flash('#c884ff', 0.9, 0.5); FX.shake(18); vibrate([60, 30, 60, 30, 200]);
-        SFX.shatter(); SFX.impact(1); SFX.fanfare(3);
+        SFX.impact(1); SFX.fanfare(3);
         document.body.dataset.mode = 'kakuhen';
         FX.rays(o.x, o.y, PURPLE, 1.3, 0.26); FX.ring(o.x, o.y, '#e9c4ff', 620, 0.8, 36);
         FX.burst({ x: o.x, y: o.y, n: 170, speed: 720, colors: PURPLE, life: 1.4, size: 17 });
         title = text.title(['確変', '突入'], 'c-kakuhen', [44, 34]);
       });
-      at(1.8, () => { text.up(title); dim('#1b0038', 0, 0.25); });
-      flipWheel(during, 1.85, c.after, 0.065, c.index);
-      at(2.45, () => { renderHud(c.after); SFX.chain(c.after.chain + 2); text.info(multChange(c), [rateText(c.after), `残り${c.after.left}回`]); });
-      return 3.35;
+      at(T + 0.65, () => { text.up(title); dim('#1b0038', 0, 0.25); });
+      flipWheel(during, T + 0.7, c.after, 0.065, c.index);
+      at(T + 1.3, () => { renderHud(c.after); SFX.chain(c.after.chain + 2); text.info(multChange(c), [rateText(c.after), `残り${c.after.left}回`]); });
+      return T + 2.2;
     },
 
     /* ---- 超確変突入（4.2秒）：完全な闇 → 心音 → 虹 → 赤マス粉砕 ---- */
@@ -1767,6 +1811,7 @@
       const g = c.after, o = wheel.center(), mx = FX.W / 2, my = FX.H / 2;
       let title;
       at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
+      if (c.link) at(0.41, () => breakLink(c.link, '#dca3ff', 520));
       at(0.45, () => { dim('#000', 0.96, 0.4); SFX.riser(0.85); FX.orb(o.x, o.y, ['#fff3cf', '#c79a3a'], 10, 420, 0.95, 0.8); });
       at(1.3, () => {
         freeze(false); renderHud(g); dim('#0b0a16', 0.88, 0.1);
@@ -1837,35 +1882,37 @@
       return T + 0.35 + len + 0.95;
     },
     reverse(c, at, during) {
-      const g = c.after, p = Math.log2(g.mult), o = wheel.center(), m = FX.mesh(o.x, o.y, 8 + Math.round(p));
+      const g = c.after, p = Math.log2(g.mult), k = c.link, o = k ? k.o : wheel.center(), m = k ? k.m : FX.mesh(o.x, o.y, 8 + Math.round(p)), T = k ? 0 : 1.25;
       let title, off = () => {};
-      at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
-      at(0.5, () => { dim('#3a0009', 0.86, 0.35); SFX.heart(1.1); vibrate(50); });
-      at(0.85, () => { off = FX.cracks(m, '#ff1f3d', 0.4, 0.9 + p * 0.1); SFX.crack(); SFX.crack(); FX.shake(5 + p); });
-      at(1.25, () => {
+      if (!k) at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
+      if (!k) at(0.5, () => { dim('#3a0009', 0.86, 0.35); SFX.heart(1.1); vibrate(50); });
+      if (!k) at(0.85, () => { off = FX.cracks(m, '#ff1f3d', 0.4, 0.9 + p * 0.1); SFX.crack(); SFX.crack(); FX.shake(5 + p); });
+      at(T, () => {
         freeze(false); wheel.unfocus(); SFX.lose(p); SFX.impact(0.6 + p * 0.07); FX.flash('#ff2a44', 0.35 + p * 0.06, 0.45); FX.shake(8 + p * 2.4);
         vibrate(p >= 3 ? [200, 60, 200, 60, 300] : [160, 50, 120]);
         FX.burst({ x: o.x, y: o.y, n: 50 + p * 34, speed: 460 + p * 70, colors: RED, life: 1.3, size: 14 + p, g: 420 });
-        if (p >= 2) { off(); SFX.shatter(); dim('#4a000c', 0.8, 0); FX.fling(m.polys, o.x, o.y, '#22030a', '#ff6a7c', 380 + p * 40, 1.2); }
+        if (k) { dim('#4a000c', 0.8, 0); breakLink(k, '#ff6a7c', 420 + p * 40); } else if (p >= 2) { off(); SFX.shatter(); dim('#4a000c', 0.8, 0); FX.fling(m.polys, o.x, o.y, '#22030a', '#ff6a7c', 380 + p * 40, 1.2); }
         title = text.title(['逆払い', signed(g.finished.delta)], 'c-red', [22 + p, moneySize(g.finished.delta)]);
       });
-      for (let i = 0; i < p - 3; i++) at(1.6 + i * 0.3, () => { FX.shake(8 + p); SFX.impact(0.5); FX.burst({ x: rnd(0.1, 0.9) * FX.W, y: rnd(0.2, 0.8) * FX.H, n: 50, speed: 380, colors: RED, life: 0.9, size: 15 }); });
-      return 2.45 + p * 0.09;
+      for (let i = 0; i < p - 3; i++) at(T + 0.35 + i * 0.3, () => { FX.shake(8 + p); SFX.impact(0.5); FX.burst({ x: rnd(0.1, 0.9) * FX.W, y: rnd(0.2, 0.8) * FX.H, n: 50, speed: 380, colors: RED, life: 0.9, size: 15 }); });
+      return T + 1.2 + p * 0.09;
     },
   };
 
   /** 1スピン分の演出を順に再生する */
   /** 分岐の直後は、静止して暗くなるまでの前置きを省く（秒） */
-  const AFTER_BRANCH = { kakuhenEntry: 0.45, reverse: 0.5, zero: 0.45, complete: 0.4 };
+  const AFTER_BRANCH = { zero: 0.45, complete: 0.4, kakuhenEntry: 0.45, reverse: 0.5 };      // 確変と逆払いは、ふつうはひび（link）から直接始まる。ここの値は、分岐をスキップしたとき
   async function playAll(outcome, afterBranch) {
-    const c = Object.assign({ views: {} }, outcome);
+    const c = Object.assign({ views: {}, link: afterBranch ? link : null }, outcome);
     // 確変終了の直前までは、まだ確変の盤面・背景のまま見せる
     if (outcome.kakuhenEnded) {
       const v = Object.assign({}, outcome.after, { mode: 'kakuhen', left: 0 });
       c.views.chain = c.views.chainEntry = v;
     } else c.views.chain = outcome.after;
     let lead = (afterBranch && AFTER_BRANCH[outcome.effects[0]]) || 0;
+    if (c.link && /kakuhenEntry|reverse/.test(outcome.effects[0])) lead = 0;
     for (const name of outcome.effects) { await play(name, c, lead); lead = 0; }
+    link = null;
   }
 
   /* ================================================================
