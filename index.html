@@ -71,6 +71,7 @@
 
   <footer class="controls">
     <button type="button" id="spin" class="spin"><span id="spinLabel">SPIN</span><small id="hope" hidden></small></button>
+    <button type="button" id="openNews" class="news"><b>アプデ履歴</b><span id="newsLine"></span><i aria-hidden="true">›</i></button>
   </footer>
 </div>
 
@@ -174,10 +175,10 @@
     <p>項目の種類・倍率・出現率は、連チャン画面の「設定」で変えられます。</p>
     <p>連チャンが上限（今は<i id="helpLimit"></i>回）に達するとCOMPLETE。その倍率のポイントを獲得します。</p>
     <h3>ルーレット前の報酬</h3>
-    <p>回す前に報酬を持っている前提で、ルーレットの結果と合わせて計算します。報酬の額（基準ポイントの0〜100倍）と扱いは「設定」で選びます。0倍ならルーレットだけの点数になります。</p>
+    <p>回す前に報酬を持っている前提で、ルーレットの結果と合わせて計算します。報酬の額（ポイント）と扱いは「設定」で決めます。0ならルーレットだけの点数になります。基準ポイントを変えても、報酬の額は変わりません。</p>
     <p><b>守る</b>：×0や逆払いになっても、報酬は失いません。<br><b>賭ける</b>：×0で報酬も失い、逆払いでは報酬の分も支払います。</p>
     <table class="help-table">
-      <caption>例：基準100ポイント、報酬10倍（1,000）、倍率×2で終わったとき</caption>
+      <caption>例：基準100ポイント、報酬1,000ポイント、倍率×2で終わったとき</caption>
       <thead><tr><th scope="col">結果</th><th scope="col">守る</th><th scope="col">賭ける</th></tr></thead>
       <tbody>
         <tr><th scope="row">STOP・COMPLETE</th><td>1,000＋200<b>+1,200</b></td><td>1,000＋200<b>+1,200</b></td></tr>
@@ -187,7 +188,7 @@
     </table>
     <p class="note">今の設定は、報酬<i id="helpReward"></i>です。「今の期待値」は、ここから狙わずに続けた場合の、報酬込みの平均です。</p>
     <h3>レート決定ルーレット</h3>
-    <p>連チャンルーレットとは別のルーレットです。画面上部の「レート」で切り替えます。連チャンはなく、1回で金額が決まります。最低額・最高額・平均値・分散度と、金額ごとの確率は、レート画面の「設定」で変えられます。金額の追加や削除もできます。</p>
+    <p>連チャンルーレットとは別のルーレットです。画面上部の「レート」で切り替えます。連チャンはなく、1回で金額が決まります。金額は最低額刻みで並びます（最低額が100なら100、200、300…）。最大16種類で、それより多くなるときは最低額の倍数から選びます。最低額・最高額・平均値・分散度と、金額ごとの確率は、レート画面の「設定」で変えられます。金額の追加や削除もできます。</p>
     <p class="note">当たる確率は、見えているマスの幅のとおりです。「確変?!」の分岐も、演出の盤面に見えている区画の大きさのとおりです。</p>
   </div>
 </div>
@@ -198,7 +199,7 @@
     <div class="sheet-head"><h2 id="sTitle">設定</h2><button type="button" class="close" data-close>閉じる</button></div>
     <p id="lockNote" class="lock chain-only" hidden>基準ポイント・ルーレット前の報酬・連チャン上限・確変・平均点数・分散度・項目は、ゲームが終わると変更できます。</p>
     <fieldset id="rateSettings" class="rate-only">
-      <div class="row"><label for="rMin">最低額</label><input id="rMin" type="number" inputmode="numeric" min="1" max="999999" step="1"></div>
+      <div class="row"><label for="rMin">最低額</label><input id="rMin" type="number" inputmode="numeric" min="1" max="500000" step="1"></div>
       <div class="row"><label for="rMax">最高額</label><input id="rMax" type="number" inputmode="numeric" min="2" max="1000000" step="1"></div>
       <div class="tune">
         <div class="tune-head"><label for="rMean">平均値</label><input id="rMean" type="number" step="any"></div>
@@ -217,17 +218,18 @@
           <div><dt>平均以上が出る</dt><dd id="rAbove"></dd></div>
         </dl>
         <div class="bars-head"><h3>金額と確率</h3><span id="rateCount"></span></div>
+        <p id="rateThin" class="note" hidden></p>
         <ul id="rateBars" class="rate-bars"></ul>
         <div class="rate-add"><input id="rateNew" class="field" type="text" inputmode="numeric" autocomplete="off" placeholder="追加する金額" aria-label="追加する金額"><button type="button" id="rateAdd" class="plain">追加</button></div>
         <p id="rateMsg" class="rate-msg" role="status"></p>
-        <p class="note">金額と確率は、数字を押して変えられます。鍵を閉じた金額（金色）は、平均値や分散度を動かしても確率が変わりません。確率を入れた金額は自動で固定され、残りは合計100%になるよう調整します。</p>
+        <p class="note">金額と確率は、数字を押して変えられます。金額は最低額の倍数にそろいます。鍵を閉じた金額（金色）は、平均値や分散度を動かしても確率が変わりません。確率を入れた金額は自動で固定され、残りは合計100%になるよう調整します。</p>
         <button type="button" id="rateAuto" class="plain">金額と確率を自動に戻す</button>
         <button type="button" id="rateReset" class="plain">初期設定に戻す</button>
       </div>
     </fieldset>
     <fieldset id="gameSettings" class="chain-only">
       <div class="row"><label for="base">基準ポイント</label><input id="base" type="number" inputmode="numeric" min="1" max="1000000" step="1"></div>
-      <div class="row"><label for="reward">ルーレット前の報酬<small>基準ポイントの何倍か（0〜100）</small></label><input id="reward" type="number" inputmode="numeric" min="0" max="100" step="1"></div>
+      <div class="row"><label for="reward">ルーレット前の報酬<small>ポイント（0〜1億）</small></label><input id="reward" type="number" inputmode="numeric" min="0" max="100000000" step="1"></div>
       <div class="row"><span id="holdLabel">報酬の扱い<small id="holdNote"></small></span><div class="seg" id="holdSeg" role="group" aria-labelledby="holdLabel"><button type="button" data-v="keep">守る</button><button type="button" data-v="bet">賭ける</button></div></div>
       <div class="row"><span id="limitLabel">連チャン上限</span><div class="seg" id="limitSeg" role="group" aria-labelledby="limitLabel"></div></div>
       <div class="row"><span id="kakuLabel">確変</span><div class="seg" id="kakuSeg" role="group" aria-labelledby="kakuLabel">
@@ -291,6 +293,14 @@
     <label class="row"><span>演出短縮<small>回転と演出を短くする</small></span><input type="checkbox" class="switch" data-set="short"></label>
     <label class="row chain-only"><span>自動再スピン<small>連チャン中は自動で回す</small></span><input type="checkbox" class="switch" data-set="auto"></label>
     <div id="installRow" class="row" hidden><span>ホーム画面に追加<small id="installNote">アプリのように全画面で開き、通信がなくても遊べます</small></span><button type="button" id="install" class="plain" hidden>追加</button></div>
+  </div>
+</div>
+
+<!-- アップデート履歴 -->
+<div id="newsModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="nTitle" hidden>
+  <div class="sheet">
+    <div class="sheet-head"><h2 id="nTitle">アップデート履歴</h2><button type="button" class="close" data-close>閉じる</button></div>
+    <ol id="newsList" class="news-list"></ol>
   </div>
 </div>
 

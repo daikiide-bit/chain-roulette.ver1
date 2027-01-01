@@ -54,7 +54,7 @@
     kakuhenSpins: 3,            // 確変の継続スピン数
     limits: [5, 7, 10],         // 選択できる連チャン上限
     base: { min: 1, max: 1000000 },
-    reward: { min: 0, max: 100 },       // ルーレット前の報酬（基準ポイントの何倍か。整数）
+    bonus: { min: 0, max: 100000000 },  // ルーレット前の報酬（ポイント。整数）
     hold: ['keep', 'bet'],              // 報酬の扱い。keep: 守る（負けても失わない）、bet: 賭ける（×0 で失い、逆払いでは報酬の分も支払う）
     stopMargin: 0.12,           // 停止位置が境界に近づける限界（マス幅に対する割合）
     historySize: 20,
@@ -66,14 +66,14 @@
     // レート決定ルーレット（連チャンなし・1スピンで金額が決まる）
     rate: {
       min: 1, max: 1000000,     // 設定できる金額の範囲
-      steps: 8,                 // 自動で作る金額の種類
-      maxSteps: 16,             // 手で追加できる上限
+      maxSteps: 16,             // 金額の種類の上限。最低額刻みで並べてこれを超えるときは、間引く
       least: 5,                 // 出現率の下限（0.1%単位。5 = 0.5%）
       minCell: 0.025,           // 1種類の最小確率
       split: [0.2, 0.42],       // この確率以上の金額は、2マス・3マスに分けて散らす
       historySize: 20,
+      // 金額はいつも step の倍数。自動なら最低額が step。手で決めたあとは、最低の金額を削除しても step を保つ
       // values: 手で決めた金額（null は自動）、pins: 出現率を固定した金額 {k: 金額, p: 0.1%単位}（古い順）
-      defaults: { min: 100, max: 1000, mean: 400, spread: 50, values: null, pins: [] },
+      defaults: { min: 100, max: 1000, mean: 400, spread: 50, values: null, pins: [], step: null },
     },
     defaults: {
       avg: null,                // 平均点数（基準ポイント比）。null は標準の配分
@@ -83,7 +83,7 @@
       split: { reverse: 250, zero: 125 },      //「確変?!」のうち逆払い・×0 になる割合（0.1%単位）。残りが確変
       base: 100, limit: 7, kakuhen: true,
       vary: true,               //「確変?!」の演出。true: 期待度で変化、false: パネルのみ
-      timing: 'weak', reward: 10, hold: 'keep',           // タイミングの影響。none: なし、weak: 弱、strong: 強
+      timing: 'weak', bonus: 1000, hold: 'keep',           // タイミングの影響。none: なし、weak: 弱、strong: 強
       sound: true, vibrate: true, short: false, auto: false,
     },
   };
@@ -232,7 +232,7 @@
       table,            // 盤面ごとのマスの並びと幅。ゲームの途中で設定が変わっても影響しない
       split: splitOf(settings),      //「確変?!」の分岐の割合 [確変, 逆払い, ×0]
       base: settings.base, limit: settings.limit, kakuhen: settings.kakuhen,
-      reward: settings.reward, hold: settings.hold,      // ルーレット前の報酬と、その扱い
+      bonus: settings.bonus, hold: settings.hold,      // ルーレット前の報酬（ポイント）と、その扱い
       mult: 1, chain: 0, mode: 'normal', left: 0,
       hadKakuhen: false, hadSuper: false,
       rotation: offBorder(rotation || 0, table[settings.kakuhen ? 'normal' : 'noKakuhen'].w),
@@ -260,14 +260,14 @@
     return { mode, left: rest };
   }
 
-  /** 終わり方ごとの、報酬分の増減（基準ポイントの何倍か） */
+  /** 終わり方ごとの、報酬分の増減（ポイント） */
   function rewardOf(g, result) {
-    const W = g.reward || 0;
+    const W = g.bonus || 0;
     if (g.hold !== 'bet' || result === 'stop' || result === 'complete') return W;
     return result === 'reverse' && W ? -W : 0;
   }
   /** 今の倍率のまま result で終わったときの、報酬込みの合計（点数） */
-  const totalIf = (g, result) => g.base * (rewardOf(g, result) + (result === 'zero' ? 0 : result === 'reverse' ? -g.mult : g.mult));
+  const totalIf = (g, result) => rewardOf(g, result) + g.base * (result === 'zero' ? 0 : result === 'reverse' ? -g.mult : g.mult);
 
   /**
    * 止まったマスを適用する（純粋関数）。
@@ -281,7 +281,7 @@
     const out = { cell, index, key, before: game, after: g, effects: [], kakuhenEnded: false };
 
     if (!continues(cell)) {
-      g.finished = { result: cell, delta: cell === 'zero' ? 0 : (cell === 'stop' ? 1 : -1) * g.base * g.mult, reward: g.base * rewardOf(g, cell) };
+      g.finished = { result: cell, delta: cell === 'zero' ? 0 : (cell === 'stop' ? 1 : -1) * g.base * g.mult, reward: rewardOf(g, cell) };
       if (split) g.finished.via = true;
       out.effects.push(cell);
       return out;
@@ -294,7 +294,7 @@
 
     // 上限到達はすべてに優先。終わるのでモードは移行しない
     if (g.chain >= g.limit) {
-      g.finished = { result: 'complete', delta: g.base * g.mult, reward: g.base * rewardOf(g, 'complete') };
+      g.finished = { result: 'complete', delta: g.base * g.mult, reward: rewardOf(g, 'complete') };
       out.effects.push('complete');
       return out;
     }
@@ -396,16 +396,17 @@
     };
     return walk;
   }
-  /** 逆払いで終わり、そのときの倍率が W より大きい確率 */
-  function lossOver(odds, limit, kakuhen, split, W) {
-    const walk = chainWalk(odds, kakuhen, split), memo = new Map();
+  /** 逆払いで終わり、失う額（base × 倍率）が bonus より大きい確率 */
+  function lossOver(odds, limit, kakuhen, split, base, bonus) {
+    const walk = chainWalk(odds, kakuhen, split), memo = new Map(), top = Math.max(...Object.values(odds).flat().map((x) => multOf(x.k)));
     const go = (rest, mode, left, M) => {
-      if (M > W) return rest ? walk(rest, mode, left).minus : 0;
+      if (base * M * Math.pow(top, rest) <= bonus) return 0;      // この先どれだけ伸びても超えない
+      if (base * M > bonus) return rest ? walk(rest, mode, left).minus : 0;
       if (!rest) return 0;
       const id = [rest, mode, left, M].join();
       if (!memo.has(id)) memo.set(id, sum(odds[kakuhen ? mode : 'noKakuhen'].map(({ k, p }) => {
         const n = multOf(k);
-        if (!n) return 0;      // ここでの逆払いは倍率 M ≤ W なので、合計はマイナスにならない
+        if (!n) return 0;      // ここでの逆払いは bonus 以内なので、合計はマイナスにならない
         const m = nextMode(mode, left, k);
         return (k === 'kakuhen' ? (p * split[0]) / 1000 : p) * go(rest - 1, m.mode, m.left, M * n);
       })));
@@ -537,9 +538,9 @@
 
   /** ルーレット前の報酬を含めた成績（基準ポイント比）。below は、合計がマイナスになる確率 */
   function rewardStats(s, hold) {
-    const a = analyze(s), W = s.reward, how = hold || s.hold;
+    const a = analyze(s), W = s.bonus / s.base, how = hold || s.hold;
     if (how === 'keep') {
-      const below = cached(`below${W}/${s.avg}/${s.spread}${tuneKey(s)}`, () => lossOver(a.odds, s.limit, s.kakuhen, splitOf(s), W));
+      const below = cached(`below${s.bonus}/${s.base}/${s.avg}/${s.spread}${tuneKey(s)}`, () => lossOver(a.odds, s.limit, s.kakuhen, splitOf(s), s.base, s.bonus));
       return { avg: W + a.avg, sd: a.sd, below };
     }
     const avg = W * (a.plus - a.minus) + a.avg;
@@ -552,7 +553,7 @@
       for (const key of keysFor(g.kakuhen)) odds[key] = g.table[key].cells.map((k, i) => ({ k, p: g.table[key].w[i] / FULL }));
       return chainWalk(odds, g.kakuhen, g.split)(g.limit - g.chain, g.mode, g.left);
     });
-    const W = g.reward || 0;
+    const W = (g.bonus || 0) / g.base;
     return (g.hold === 'bet' ? W * (r.plus - r.minus) : W) + g.mult * r.avg;
   }
 
@@ -687,19 +688,22 @@
     return p * (x / p >= 5 ? 5 : x / p >= 2 ? 2 : 1);
   }
 
-  /** 金額の並び。平均値のあたりが真ん中に来るように間隔を取り、切りのよい数へ丸める */
+  /** 金額の刻み */
+  const stepOf = (s) => (s.values && s.step) || s.min;
+  /** 金額の並び。最低額の倍数をすべて並べる。多すぎるときは、平均値のあたりが真ん中に来るように間隔を取って間引く */
   function rateValues(min, max, mean) {
-    const n = Math.min(RC.steps, max - min + 1), d = max - min;
-    const curve = Math.min(3, Math.max(1 / 3, Math.log((mean - min) / d) / Math.log(0.5)));
-    const at = (i) => min + d * Math.pow(i / (n - 1), curve);
-    const out = [min];
+    const n = RC.maxSteps, top = Math.floor(max / min), d = top - 1;      // 以下、金額は min を1とした数で扱う
+    if (top <= n) return Array.from({ length: top }, (_, i) => (i + 1) * min);
+    const curve = Math.min(3, Math.max(1 / 3, Math.log((mean / min - 1) / d) / Math.log(0.5)));
+    const at = (i) => 1 + d * Math.pow(i / (n - 1), curve);
+    const out = [1];
     for (let i = 1; i < n - 1; i++) {
       const st = nice(Math.min(at(i + 1) - at(i), at(i) - at(i - 1)) / 2);
       const v = Math.round(at(i) / st) * st;
-      if (v > out[out.length - 1] && v < max) out.push(v);
+      if (v > out[out.length - 1] && v < top) out.push(v);
     }
-    out.push(max);
-    return out;
+    out.push(top);
+    return out.map((v) => v * min);
   }
 
   /** 自動計算で1種類に確保する最小確率。種類が多いときは少し下げる */
@@ -737,7 +741,8 @@
   function rateMeanOk(min, max, mean) {
     if (!(mean > min && mean < max)) return false;
     const v = rateValues(min, max, mean), f = rateFloor(v.length), base = f * sum(v), free = 1 - v.length * f;
-    return mean >= base + free * min && mean <= base + free * max;
+    const gap = 0.01 * free * (max - min);     // 端ちょうどは分散度が効かないので、少し内側まで
+    return mean >= base + free * min + gap && mean <= base + free * max - gap;
   }
   /** 選べる平均値の範囲（整数） */
   function rateMeanRange(s) {
@@ -823,29 +828,42 @@
     return { settings: s, table: { values: t.values, slices: t.slices, w: t.w }, rotation: 0, pending: null, result: null, history: [] };
   }
 
-  /** レート設定の変更。回転中は変えられない。最低額と最高額が逆転したら、元の幅を保ってもう一方を動かす */
+  /** レート設定の変更。回転中は変えられない。最低額と最高額が逆転したら、金額の種類の数を保ってもう一方を動かす。
+   *  最高額は、最低額の倍数に切り下げてそろえる */
   function changeRate(save, patch) {
     const R = save.rate, old = R.settings, s = Object.assign({}, old);
     if (R.pending) return save;
     const int = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(RC.max, Math.max(RC.min, Math.round(v))) : null);
-    const gap = old.max - old.min, lo = int(patch.min), hi = int(patch.max);
-    const auto = () => Object.assign(s, { values: null, pins: [] });
-    if (patch.values === null) auto();
-    if (s.values) {
+    const lo = int(patch.min) === null ? null : Math.min(int(patch.min), RC.max / 2), hi = int(patch.max) === null ? null : Math.max(int(patch.max), RC.min * 2);
+    if (patch.values === null) autoValues(s);
+    if (s.values && (lo !== null || hi !== null)) {
       // 手で決めた金額があるときは、端の金額を置きかえ、範囲の外に出た金額を外す
       let v = s.values, pins = s.pins;
       const swap = (from, to) => { pins = pins.filter((x) => x.k !== to || x.k === from).map((x) => (x.k === from ? { k: to, p: x.p } : x)); };
-      if (lo !== null) { swap(v[0], lo); v = [lo].concat(v.slice(1).filter((x) => x > lo)); }
-      if (hi !== null) { swap(v[v.length - 1], hi); v = v.slice(0, -1).filter((x) => x < hi).concat(hi); }
-      if (v.length < 2) auto(); else setValues(s, v, pins);
+      if (lo !== null) { swap(v[0], lo); v = [lo].concat(v.slice(1).filter((x) => x > lo)); s.step = lo; }
+      if (hi !== null) { const to = Math.floor(hi / stepOf(s)) * stepOf(s); swap(v[v.length - 1], to); v = v.slice(0, -1).filter((x) => x < to).concat(to || []); }
+      alignValues(s, v, pins);
     }
-    if (!s.values && lo !== null) { s.min = Math.min(lo, RC.max - 1); if (s.min >= s.max) s.max = Math.min(RC.max, s.min + gap); }
-    if (!s.values && hi !== null) { s.max = Math.max(hi, RC.min + 1); if (s.max <= s.min) s.min = Math.max(RC.min, s.max - gap); }
+    if (!s.values) {
+      const kinds = old.max / old.min;
+      if (lo !== null) s.min = lo;
+      if (hi !== null) s.max = hi;
+      if (s.max <= s.min) { if (hi === null) s.max = s.min * kinds; else s.min = Math.max(RC.min, Math.floor(s.max / kinds)); }
+      s.min = Math.min(s.min, RC.max / 2);
+      s.max = Math.max(2, Math.floor(Math.min(s.max, RC.max) / s.min)) * s.min;
+    }
     if (clampSpread(patch.spread) !== null) s.spread = clampSpread(patch.spread);
     const r = rateMeanRange(s);
     if (typeof patch.mean === 'number' && Number.isFinite(patch.mean)) s.mean = patch.mean;
-    else if (!s.values && (s.mean < r.min || s.mean > r.max)) s.mean = Math.round(s.min + ((old.mean - old.min) / gap) * (s.max - s.min));
+    else if (!s.values && (s.mean < r.min || s.mean > r.max)) s.mean = Math.round(s.min + ((old.mean - old.min) / (old.max - old.min)) * (s.max - s.min));
     return withRate(save, s);
+  }
+  const autoValues = (s) => Object.assign(s, { values: null, pins: [], step: null });
+  /** 金額を step の倍数にそろえて入れる。同じ金額になったものは1つにまとめ、2種類に満たなければ自動に戻す */
+  function alignValues(s, values, pins) {
+    const st = s.step, top = Math.floor(Math.max(...values) / st), to = (v) => Math.min(top, Math.max(1, Math.round(v / st))) * st;
+    const v = [...new Set(values.map(to))], p = pins.map((x) => ({ k: to(x.k), p: x.p }));
+    if (v.length < 2) autoValues(s); else setValues(s, v, p.filter((x, i) => p.findIndex((y) => y.k === x.k) === i));
   }
 
   /** 設定 s で盤面を作り直す。平均値は、選べる範囲に収める */
@@ -872,7 +890,8 @@
   }
 
   /** 金額の一覧を1つ編集する。できないときは save を変えず error を返す。
-   *  {type:'value',from,to} {type:'add',value} {type:'remove',value} … 金額の変更・追加・削除（平均値と分散度を保つ）
+   *  {type:'value',from,to} {type:'add',value} {type:'remove',value} … 金額の変更・追加・削除（平均値と分散度を保つ）。
+   *    金額は刻み（stepOf）にそろえ、実際に入れた金額を value で返す
    *  {type:'chance',value,percent} … 出現率を決めて固定。percent が null なら固定を外す
    *  {type:'pin',value,on} … 今の出現率のまま固定／固定を外す */
   function editRate(save, op) {
@@ -882,10 +901,19 @@
     const at = t.values.indexOf(op.type === 'value' ? op.from : op.value), p = t.units.map((u) => u / FULL);
     let v = t.values.slice(), pins = s.pins;
     if (op.type === 'value' || op.type === 'add') {
-      const x = Math.round(op.type === 'add' ? op.value : op.to);
-      if (!(x >= RC.min && x <= RC.max)) return fail('range');
+      const want = Math.round(op.type === 'add' ? op.value : op.to), st = stepOf(s);
+      if (!(want >= RC.min && want <= RC.max)) return fail('range');
       if (op.type === 'value' && at < 0) return fail('missing');
-      if (v.some((y, i) => y === x && (op.type === 'add' || i !== at))) return fail('duplicate');
+      // 一番低い金額を書きかえたときは、最低額の変更として、ほかの金額も新しい刻みにそろえる
+      if (op.type === 'value' && at === 0 && want < v[1]) {
+        if (want > RC.max / 2) return fail('range');
+        s.step = want;
+        alignValues(s, [want].concat(v.slice(1)), pins.map((y) => (y.k === v[0] ? { k: want, p: y.p } : y)));
+        return { save: withRate(save, s), error: null, value: want };
+      }
+      const x = Math.min(Math.floor(RC.max / st), Math.max(1, Math.round(want / st))) * st;      // 刻みにそろえる
+      if (v.some((y, i) => y === x && (op.type === 'add' || i !== at))) return fail(x === want ? 'duplicate' : 'step');
+      s.step = st;
       if (op.type === 'add') {
         if (n >= RC.maxSteps) return fail('full');
         v.push(x);
@@ -894,8 +922,11 @@
         v[at] = x;
       }
       setValues(s, v, pins);
-    } else if (at < 0) return fail('missing');
-    else if (op.type === 'remove') {
+      return { save: withRate(save, s), error: null, value: x };
+    }
+    if (at < 0) return fail('missing');
+    s.step = stepOf(s);
+    if (op.type === 'remove') {
       if (n <= 2) return fail('few');
       setValues(s, v.filter((_, i) => i !== at), pins);
     } else {
@@ -937,9 +968,14 @@
     return { save: Object.assign({}, save, { rate }), result };
   }
 
+  /** 盤面が今の設定と違えば作り直す。並べ方が変わる前の盤面で回していたスピンは、終わるまでそのまま見せる */
+  function freshTable(R) {
+    const t = rateTable(R.settings), now = { values: t.values, slices: t.slices, w: t.w };
+    return R.pending || R.result || JSON.stringify(R.table) === JSON.stringify(now) ? R : Object.assign({}, R, { table: now, rotation: 0 });
+  }
   /** 結果を閉じて、もう一度回せる状態に戻す */
   function clearRate(save) {
-    return Object.assign({}, save, { rate: Object.assign({}, save.rate, { result: null }) });
+    return Object.assign({}, save, { rate: freshTable(Object.assign({}, save.rate, { result: null })) });
   }
 
   function sanitizeRate(raw) {
@@ -952,9 +988,11 @@
       const c = Object.assign({}, R.settings), p = s.probs, old = Array.isArray(p) && p.length === v.length && p.every((x) => Number.isInteger(x) && x >= RC.least) && sum(p) === 1000;
       const pins = !Array.isArray(s.pins) ? [] : old ? s.pins.filter((x) => v.includes(x)).map((k) => ({ k, p: p[v.indexOf(k)] }))     // 旧形式：確率の一覧
         : s.pins.filter((x) => x && v.includes(x.k) && Number.isInteger(x.p) && x.p >= RC.least).map((x) => ({ k: x.k, p: x.p }));
-      setValues(c, v, pins.filter((x, i) => pins.findIndex((y) => y.k === x.k) === i));
+      const known = Number.isInteger(s.step) && s.step >= 1 && v.every((x) => x % s.step === 0), one = pins.filter((x, i) => pins.findIndex((y) => y.k === x.k) === i);
+      c.step = known ? s.step : Math.min(v[0], RC.max / 2);      // 刻みがなかった頃の金額は、最低額の倍数にそろえる
+      if (known) setValues(c, v, one); else alignValues(c, v, one);
       if (Number.isFinite(s.mean)) c.mean = s.mean;
-      if (old) fitRate(c, p.map((x) => x / 1000), true);
+      if (old && c.values && c.values.length === p.length) fitRate(c, p.map((x) => x / 1000), true);
       Object.assign(R, withRate(base, c).rate);
     }
     const okResult = (h) => h && typeof h.id === 'string' && [h.value, h.rank, h.of, h.chance].every(Number.isFinite);
@@ -967,7 +1005,7 @@
       if (Number.isFinite(raw.rotation)) R.rotation = raw.rotation;
       if (!R.result && p && typeof p.id === 'string' && Number.isInteger(p.index) && p.index >= 0 && p.index < t.w.length && Math.abs(p.offset) < 0.5) R.pending = p;
     }
-    return R;
+    return freshTable(R);
   }
 
   /* ---------------- 保存データ ----------------
@@ -989,9 +1027,9 @@
     return Math.min(CONFIG.base.max, Math.max(CONFIG.base.min, n));
   }
 
-  function clampReward(v) {
+  function clampBonus(v) {
     const n = Math.floor(Number(v));
-    return Number.isFinite(n) ? Math.min(CONFIG.reward.max, Math.max(CONFIG.reward.min, n)) : null;
+    return Number.isFinite(n) ? Math.min(CONFIG.bonus.max, Math.max(CONFIG.bonus.min, n)) : null;
   }
 
   /** 抽選し、結果を pending に入れる。「確変?!」なら演出も選ぶ。分岐先は、タップしたときに commitSpin で決まる。すでに抽選済み・終了済みなら何もしない */
@@ -1034,7 +1072,7 @@
       next.history = [{
         id: a.id, result: f.result, chain: a.chain, mult: a.mult, delta: f.delta,
         kakuhen: a.hadKakuhen, super: a.hadSuper, via: !!f.via, shows: a.shows,
-        reward: f.reward, stake: a.reward || 0, hold: a.hold || 'keep',      // 報酬分の増減と、賭けたときの条件
+        reward: f.reward, stake: a.bonus || 0, hold: a.hold || 'keep',      // 報酬分の増減と、賭けたときの条件
       }].concat(save.history).slice(0, CONFIG.historySize);
       const R = next.records || save.records, all = f.delta + f.reward;
       next.records = {
@@ -1068,12 +1106,12 @@
    */
   function changeSettings(save, patch) {
     const p = Object.assign({}, patch);
-    if (inProgress(save.game)) for (const k of ['base', 'reward', 'hold', 'limit', 'kakuhen', 'avg', 'spread', 'items']) delete p[k];
+    if (inProgress(save.game)) for (const k of ['base', 'bonus', 'hold', 'limit', 'kakuhen', 'avg', 'spread', 'items']) delete p[k];
     delete p.pins;
     delete p.split;
     if (p.items === null) { p.pins = {}; p.split = CONFIG.defaults.split; } else delete p.items;
     if ('base' in p) { p.base = clampBase(p.base); if (p.base === null) delete p.base; }
-    if ('reward' in p) { p.reward = clampReward(p.reward); if (p.reward === null) delete p.reward; }
+    if ('bonus' in p) { p.bonus = clampBonus(p.bonus); if (p.bonus === null) delete p.bonus; }
     if ('hold' in p && !CONFIG.hold.includes(p.hold)) delete p.hold;
     if ('timing' in p && !Object.keys(CONFIG.timing).includes(p.timing)) delete p.timing;
     if ('limit' in p && !CONFIG.limits.includes(p.limit)) delete p.limit;
@@ -1087,6 +1125,9 @@
     return Object.assign({}, save, { records: newRecords() });
   }
 
+  /** 報酬を「基準ポイントの0〜100倍」で保存していた頃の値か */
+  const oldTimes = (v) => Number.isInteger(v) && v >= 0 && v <= 100;
+
   /** 壊れた保存データや古い形式でも動くように整える */
   function sanitize(raw) {
     const s = newSave();
@@ -1098,7 +1139,8 @@
     if (typeof r.timing === 'string' && Object.keys(CONFIG.timing).includes(r.timing)) s.settings.timing = r.timing;
     if (CONFIG.limits.includes(r.limit)) s.settings.limit = r.limit;
     if (typeof r.base === 'number' && clampBase(r.base) !== null) s.settings.base = clampBase(r.base);
-    if (typeof r.reward === 'number' && clampReward(r.reward) !== null) s.settings.reward = clampReward(r.reward);
+    if (typeof r.bonus === 'number' && clampBonus(r.bonus) !== null) s.settings.bonus = clampBonus(r.bonus);
+    else if (oldTimes(r.reward)) s.settings.bonus = s.settings.base * r.reward;      // 報酬を倍率で決めていた頃の形式
     if (CONFIG.hold.includes(r.hold)) s.settings.hold = r.hold;
     if (clampSpread(r.spread) !== null) s.settings.spread = clampSpread(r.spread);
     else if (Number.isFinite(r.rate)) s.settings.spread = clampSpread(r.rate <= 0.125 ? (r.rate - 0.05) / 0.0015 : 50 + (r.rate - 0.125) * 400);   // 旧形式：確変率 5〜25%
@@ -1139,8 +1181,10 @@
     }
     s.game = Object.assign({}, s.game, { shows: Array.isArray(s.game.shows) ? s.game.shows.filter(isShow).slice(0, 10) : [] });
     // 報酬ができる前の形式：途中のゲームは報酬0のまま最後まで続け、まだ始めていなければ今の設定で作り直す
-    if (!(Number.isInteger(s.game.reward) && clampReward(s.game.reward) === s.game.reward && CONFIG.hold.includes(s.game.hold))) {
-      if (inProgress(s.game) || s.game.finished) s.game = Object.assign({}, s.game, { reward: 0, hold: 'keep' });
+    if (oldTimes(s.game.reward) && s.game.bonus === undefined) s.game = Object.assign({}, s.game, { bonus: s.game.base * s.game.reward });      // 倍率で決めていた頃のゲームは、同じ額のまま続ける
+    delete s.game.reward;
+    if (!(Number.isInteger(s.game.bonus) && clampBonus(s.game.bonus) === s.game.bonus && CONFIG.hold.includes(s.game.hold))) {
+      if (inProgress(s.game) || s.game.finished) s.game = Object.assign({}, s.game, { bonus: 0, hold: 'keep' });
       else s.game = newGame(s.settings, s.game.rotation);
     }
     if (s.game.finished && !Number.isFinite(s.game.finished.reward)) s.game.finished = Object.assign({}, s.game.finished, { reward: 0 });
@@ -1192,7 +1236,7 @@
     CONFIG, multOf, canUse, randomInt, randomOffset, drawIndex, wheelKey, tableOf, continueRate,
     BRANCHES, splitOf, branchAt, showTable, showOf, drawSlip, randomSpot, waitsTap, cellGeo, pointerAt, analyze, rewardStats, outlook, totalIf, avgRange, editChain, editSplit,
     stopAngle, indexAt, spinEnd, spinEase, newGame, inProgress, applyCell, themeOf, expectedValue,
-    rateTable, rateMeanRange, changeRate, editRate, beginRate, commitRate, clearRate,
+    rateTable, rateMeanRange, stepOf, changeRate, editRate, beginRate, commitRate, clearRate,
     newSave, sanitize, beginSpin, commitSpin, nextGame, changeSettings, resetRecords, clampBase,
   };
 });

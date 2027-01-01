@@ -63,7 +63,7 @@ dl > div { min-width: 0; }
 #app {
   position: relative; height: var(--vh); max-width: 520px; margin: 0 auto;
   display: grid; grid-template: auto auto 1fr auto / minmax(0, 1fr); will-change: transform;
-  padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) max(2px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
 }
 .topbar { display: flex; align-items: center; gap: 8px; min-height: 48px; }
 .tabs { flex: 1; display: flex; max-width: 190px; margin-right: auto; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: rgba(8, 13, 32, .6); }
@@ -115,7 +115,7 @@ dl > div { min-width: 0; }
 /* ============ ルーレット ============ */
 .stage { display: grid; place-items: center; min-height: 0; padding-top: 14px; }
 .frame {
-  --size: min(100vw - 28px, var(--vh) - 352px, 470px);
+  --size: min(100vw - 28px, var(--vh) - 376px, 470px);
   position: relative; width: var(--size); height: var(--size); border-radius: 50%;
   background: conic-gradient(var(--frame-a), var(--frame-b), var(--frame-c), var(--frame-b), var(--frame-a), var(--frame-b), var(--frame-c), var(--frame-b), var(--frame-a));
   box-shadow: 0 0 34px var(--glow), 0 10px 26px rgba(0, 0, 0, .6), inset 0 0 0 2px rgba(0, 0, 0, .35);
@@ -158,6 +158,18 @@ dl > div { min-width: 0; }
 .spin:disabled { color: #8a93b3; background: linear-gradient(180deg, #2a3353, #1c2440); box-shadow: 0 6px 0 #10162b, inset 0 0 0 2px rgba(255, 255, 255, .08); cursor: default; }
 [data-mode=kakuhen] .spin:not(:disabled):not(.again) { color: #fff; background: linear-gradient(180deg, #e2b0ff, #a13cf0 46%, #7518c9 54%, #b65cff); box-shadow: 0 6px 0 #370a68, 0 10px 22px rgba(0, 0, 0, .55), inset 0 0 0 2px rgba(255, 255, 255, .45); }
 [data-mode=super] .spin:not(:disabled):not(.again) { color: #1c0b2c; background: linear-gradient(90deg, #ff8fab, #ffc46e, #fbf07a, #86ecA6, #82d2ff, #b9a3ff, #ff9dea); box-shadow: 0 6px 0 #4b3a78, 0 10px 22px rgba(0, 0, 0, .55), inset 0 0 0 2px rgba(255, 255, 255, .6); }
+
+/* ホームのアップデート履歴。最新の1件を出し、押すと一覧が開く */
+.news { display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; margin-top: 6px; padding: 0 2px; font-size: 12px; text-align: left; color: var(--sub); }
+.news b { flex: none; padding: 0 7px; line-height: 20px; border-radius: 5px; color: #ffe08a; border: 1px solid rgba(243, 192, 75, .5); }
+.news span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.news i { flex: none; font-style: normal; font-size: 18px; line-height: 1; color: var(--gold); }
+.news:active { opacity: .6; }
+.news-list { list-style: none; }
+.news-list > li { padding: 12px 0; border-top: 1px solid rgba(110, 130, 190, .25); }
+.news-list time { display: block; font-size: 12px; color: var(--gold); font-variant-numeric: tabular-nums; }
+.news-list b { font-size: 16px; }
+.news-list ul { margin: 4px 0 0; padding-left: 18px; font-size: 14px; color: #cfd8ea; }
 
 /* ============ 演出レイヤー ============ */
 #dim, #fx, #flash, #fxText, #skip { position: fixed; inset: 0; }
@@ -276,7 +288,7 @@ dl > div { min-width: 0; }
 @keyframes fadeout { 0%, 75% { opacity: 1; } 100% { opacity: 0; } }
 
 /* ============ 結果 ============ */
-.fx-on .spin span { visibility: hidden; }      /*「タップでスキップ」と重ねない */
+.fx-on .spin span, .fx-on .news { visibility: hidden; }      /*「タップでスキップ」と重ねない */
 .result { position: fixed; inset: 0; z-index: 45; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 16px; background: rgba(3, 5, 14, .8); overflow: auto; }
 .result-card { width: 100%; max-width: 380px; padding: 24px 20px 18px; text-align: center; border-radius: 16px; background: linear-gradient(180deg, #16224a, #090f24); border: 2px solid var(--gold); animation: rise .35s cubic-bezier(.2, 1.2, .4, 1) both; }
 .result[data-r=zero] .result-card { border-color: #8d9bbd; }
@@ -324,9 +336,9 @@ input[type=number] { width: 140px; height: 44px; padding: 0 12px; font-size: 18p
 .seg { background: #070c1d; }
 .seg button { flex: 1 1 0; min-width: 58px; height: 42px; padding: 0 10px; font-weight: 700; }
 #holdSeg { flex: none; } #holdSeg button { min-width: 66px; white-space: nowrap; }
-#reward { width: 84px; }
 .tune-head label { word-break: keep-all; overflow-wrap: anywhere; }
 .row label[for=reward] { word-break: keep-all; }
+#reward { width: 128px; padding: 0 10px; font-size: 17px; }
 #timingSeg { flex: none; } #timingSeg button { min-width: 42px; padding: 0 8px; }
 #varySeg { flex: none; } #varySeg button { min-width: 94px; padding: 0 6px; font-size: 13px; white-space: nowrap; }
 .seg button + button { border-left: 1px solid #4a5c95; }
@@ -487,7 +499,7 @@ select.field { text-align: left; }
   .mult { height: 54px; line-height: 54px; } .rate-now { font-size: 45px; }
   .mult, .mult.long { --ms: 62px; } .mult-x { font-size: 34px; }
   .spin { min-height: 58px; }
-  .frame { --size: min(100vw - 28px, var(--vh) - 300px); }
+  .frame { --size: min(100vw - 28px, var(--vh) - 324px); }
 }
 @media (min-height: 740px) and (orientation: portrait) {
   .mult { height: 98px; line-height: 98px; } .mult { --ms: 108px; } .mult-x { font-size: 56px; }
@@ -496,7 +508,7 @@ select.field { text-align: left; }
   .rate-sub { height: 20px; }
   .mode { font-size: 16px; min-width: 200px; } .pips i { width: 26px; height: 8px; }
   .stats dt { font-size: 13px; } .stats dd { font-size: 25px; }
-  .frame { --size: min(100vw - 24px, var(--vh) - 402px, 470px); }
+  .frame { --size: min(100vw - 24px, var(--vh) - 426px, 470px); }
 }
 @media (orientation: landscape) and (max-height: 560px) {
   .fx-title .hud, .fx-title .topbar { opacity: 0; }
@@ -534,9 +546,9 @@ select.field { text-align: left; }
 }
 
 /* 内訳の1行の分だけ、盤を小さくする */
-.has-reward .frame { --size: min(100vw - 28px, var(--vh) - 370px, 470px); }
-@media (max-height: 600px) and (orientation: portrait) { .has-reward .frame { --size: min(100vw - 28px, var(--vh) - 318px); } }
-@media (min-height: 740px) and (orientation: portrait) { .has-reward .frame { --size: min(100vw - 24px, var(--vh) - 420px, 470px); } }
+.has-reward .frame { --size: min(100vw - 28px, var(--vh) - 394px, 470px); }
+@media (max-height: 600px) and (orientation: portrait) { .has-reward .frame { --size: min(100vw - 28px, var(--vh) - 342px); } }
+@media (min-height: 740px) and (orientation: portrait) { .has-reward .frame { --size: min(100vw - 24px, var(--vh) - 444px, 470px); } }
 @media (orientation: landscape) and (max-height: 560px) { .has-reward .frame { --size: min(47vw, var(--vh) - 34px); } }
 
 /* 報酬込みの期待値 */

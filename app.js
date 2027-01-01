@@ -4,6 +4,19 @@
  */
 (function () {
   'use strict';
+
+  /* アップデート履歴（新しい順）。更新したら、先頭に [日付, 見出し, 内容] を足す。見出しはホームに出るので12文字くらいまで */
+  const UPDATES = [
+    ['2027/1/1', '報酬とレートの設定を変更', ['ルーレット前の報酬を、倍率ではなくポイントで入力する形に変更', 'レートの金額を最低額刻みに変更（最低100なら100、200、300…）', 'ホームにアップデート履歴を追加']],
+    ['2027/1/1', 'ルーレット前の報酬を追加', ['報酬とルーレットを合わせた合計と期待値を表示', '報酬の扱いを「守る」「賭ける」から選択']],
+    ['2027/1/1', '「確変?!」の4演出を改善', ['連打突破に鉄の蓋を追加。最後の一撃で結果が見える', 'タップの影響の強さを選べる設定を追加', '演出ごとの回数と確変率を記録']],
+    ['2027/1/1', '「確変?!」が4種類の演出に', ['パネル・連打突破・段階クルーン・確定告知', 'ホーム画面に追加して、アプリのように遊べるように']],
+    ['2026/12/31', '「確変?!」と分岐を追加', ['確変・逆払い・×0のどれかに分岐', 'タップした位置で結果が決まる']],
+    ['2026/12/31', '×0（帳消し）と項目の編集を追加', ['項目の種類・倍率・出現率を変更できる', '出現率を固定したまま分散度を動かせる']],
+    ['2026/12/31', 'レート決定ルーレットを追加', ['最低額・最高額・平均値・分散度を設定できる', '金額ごとの確率を変更できる']],
+    ['2026/12/31', '平均点数と分散度の調整を追加', ['遊び方と記録の画面も追加']],
+    ['2026/12/31', '公開', ['連チャンルーレットの最初の版']],
+  ];
   const L = window.RouletteLogic;
   const $ = (id) => document.getElementById(id);
   const DEBUG = new URLSearchParams(location.search).get('debug') === '1';
@@ -711,13 +724,13 @@
     fit($('mult').parentNode);
     $('chain').textContent = `${g.chain}回`;
     // 獲得予定：ルーレット前の報酬があるときは、報酬込みの合計と、その内訳
-    const W = g.reward || 0, had = g.base * W, f = W ? g.finished : null;
+    const W = g.bonus || 0, f = W ? g.finished : null;
     if (f) setNum('points', signed(totalOf(f)));
-    else if (!lost && g.mult > before) countNum('points', had + g.base * before, had + g.base * g.mult);
-    else setNum('points', lost ? '0' : signed(had + g.base * g.mult));
+    else if (!lost && g.mult > before) countNum('points', W + g.base * before, W + g.base * g.mult);
+    else setNum('points', lost ? '0' : signed(W + g.base * g.mult));
     $('app').classList.toggle('has-reward', W > 0);
     $('pointsOf').hidden = !W;
-    if (W) setNum('pointsOf', f ? `報酬${minus(f.reward)}${f.delta < 0 ? '−' : '＋'}ルーレット${fmt(f.delta)}` : `報酬${fmt(had)}＋ルーレット${fmt(g.base * g.mult)}`);
+    if (W) setNum('pointsOf', f ? `報酬${minus(f.reward)}${f.delta < 0 ? '−' : '＋'}ルーレット${fmt(f.delta)}` : `報酬${fmt(W)}＋ルーレット${fmt(g.base * g.mult)}`);
     $('rate').textContent = pct(L.continueRate(g));
     const pips = $('pips');
     if (pips.childElementCount !== g.limit) pips.innerHTML = '<i></i>'.repeat(g.limit);
@@ -749,7 +762,7 @@
     $('lockNote').hidden = !locked;
     $('gameSettings').disabled = locked;
     if (document.activeElement !== $('base')) $('base').value = s.base;
-    if (document.activeElement !== $('reward')) $('reward').value = s.reward;
+    if (document.activeElement !== $('reward')) $('reward').value = s.bonus;
     for (const b of $('holdSeg').children) b.setAttribute('aria-pressed', b.dataset.v === s.hold);
     $('holdNote').textContent = s.hold === 'bet' ? '負けると報酬も失う' : '負けても失わない';
     slideTo($('holdSeg'));
@@ -797,7 +810,10 @@
       const k = rateTier(i, n);
       return { id: String(v), num: fmt(v), name: fmt(v), p: t.units[i] / total, pinned: s.pins.some((x) => x.k === v), color: k < 0 ? RATE_RAINBOW : RATE_COLORS[k][1] };
     }));
-    $('rateCount').textContent = `${n}種類（最大${max}）`;
+    const st = L.stepOf(s), all = Math.floor(s.max / st);
+    $('rateCount').textContent = `${fmt(st)}刻み・${n}種類（最大${max}）`;
+    $('rateThin').hidden = !!s.values || all <= max;
+    $('rateThin').textContent = `すべて並べると${fmt(all)}種類になるため、${fmt(st)}の倍数から${n}種類を選んでいます。`;
     $('rateNew').disabled = $('rateAdd').disabled = n >= max;
     $('rateAuto').disabled = !s.values;
     $('rSpread').disabled = !t.spreadWorks;
@@ -933,10 +949,10 @@
   }
   /** 報酬込みの期待値。内訳の足し算が合うように、失う分は丸めたあとの差で出す */
   function renderWithReward(s, a) {
-    const r = L.rewardStats(s), at = (x) => points(x, s.base), had = s.reward * s.base, avg = at(r.avg), only = at(a.avg), loss = at(had / s.base + a.avg) - avg;
+    const r = L.rewardStats(s), at = (x) => points(x, s.base), had = s.bonus, avg = at(r.avg), only = at(a.avg), loss = at(had / s.base + a.avg) - avg;
     setNum('wrAvg', `${signed(avg)}点`);
     $('wrTimes').textContent = `基準の${minus2(r.avg)}倍`;
-    $('wrParts').hidden = $('wrVs').hidden = !s.reward;
+    $('wrParts').hidden = $('wrVs').hidden = !s.bonus;
     $('wrParts').innerHTML = `<span>報酬 ${signed(had)}</span><span>ルーレットの平均 ${signed(only)}</span>${s.hold === 'bet' ? `<span>報酬を失うことで下がる量 −${fmt(loss)}</span>` : ''}`;
     setNum('wrSd', `±${fmt(at(r.sd))}`);
     $('wrBelow').textContent = `${(r.below * 100).toFixed(2)}%`;
@@ -996,7 +1012,7 @@
     setNum('recAll', R.all[0] ? signed(Math.round(R.all[1] / R.all[0])) : '—');
     $('recPlus').textContent = R.games ? pct(R.plus / R.games) : '—';
     $('recShows').innerHTML = Object.entries(R.shows).map(([k, [n, hit]]) => `<li data-k="${k}"><b>${SHOW_NAME[k][0]}</b><span>${SHOW_NAME[k][1]}</span><span>確変 <i>${n ? pct(hit / n) : '—'}</i></span><small>${fmt(n)}回出て、${fmt(hit)}回確変</small></li>`).join('');
-    $('recTheory').textContent = `今の設定での計算値は、${s.reward ? `報酬込みの平均${signed(points(L.rewardStats(s).avg, s.base))}点・ルーレットだけの` : ''}平均${signed(points(a.avg, s.base))}点・プラス率${pct(a.plus)}です。`;
+    $('recTheory').textContent = `今の設定での計算値は、${s.bonus ? `報酬込みの平均${signed(points(L.rewardStats(s).avg, s.base))}点・ルーレットだけの` : ''}平均${signed(points(a.avg, s.base))}点・プラス率${pct(a.plus)}です。`;
   }
 
   function renderHistory() {
@@ -1006,7 +1022,7 @@
   }
 
   function showResult() {
-    const g = save.game, f = g.finished, W = g.reward || 0, all = totalOf(f), lost = W > 0 && g.hold === 'bet' && !!LOST_TOO[f.result], kept = W > 0 && !lost && !!LOST_TOO[f.result];
+    const g = save.game, f = g.finished, W = g.bonus || 0, all = totalOf(f), lost = W > 0 && g.hold === 'bet' && !!LOST_TOO[f.result], kept = W > 0 && !lost && !!LOST_TOO[f.result];
     phase = 'result';
     $('result').dataset.r = f.result;
     $('resTitle').textContent = f.result === 'complete' ? `COMPLETE　${g.limit}連チャン達成` : f.result === 'stop' ? '獲得ポイント' : (f.via ? '確変?! → ' : '') + (lost ? LOST_TOO[f.result].replace(' ', '　') : f.result === 'zero' ? (kept ? '×0　ルーレット分 帳消し' : '×0　帳消し') : kept && all > 0 ? '逆払い　報酬は残った!' : '逆払い');
@@ -1014,7 +1030,7 @@
     $('result').classList.toggle('has-reward', W > 0);
     $('resSplit').hidden = !W;
     $('resTotalName').textContent = W ? '合計ポイント' : '合計';
-    $('resRewardName').textContent = lost ? (f.result === 'zero' ? `報酬（${fmt(g.base * W)}を失った）` : '報酬（失った）') : 'ルーレット前の報酬';
+    $('resRewardName').textContent = lost ? (f.result === 'zero' ? `報酬（${fmt(W)}を失った）` : '報酬（失った）') : 'ルーレット前の報酬';
     $('resMult').textContent = f.result === 'zero' ? '×0' : `×${fmt(g.mult)}`;
     $('resChain').textContent = `${g.chain}回`;
     $('resBadges').innerHTML = (f.newBest ? '<span class="badge n">最高連チャン更新</span>' : '') + badges(g.hadKakuhen, g.hadSuper);
@@ -1266,7 +1282,7 @@
     const { w: bw, h: bh, html } = sh;
     const el = document.createElement('div');
     el.className = 'sv';
-    const worth = [`×${fmt(g.mult)}→×${fmt(g.mult * 2)}`, ...(g.reward ? ['reverse', 'zero'].map((r) => `合計${signed(L.totalIf(g, r))}`) : [`−${fmt(g.base * g.mult)}`, '獲得予定が消滅'])];
+    const worth = [`×${fmt(g.mult)}→×${fmt(g.mult * 2)}`, ...(g.bonus ? ['reverse', 'zero'].map((r) => `合計${signed(L.totalIf(g, r))}`) : [`−${fmt(g.base * g.mult)}`, '獲得予定が消滅'])];
     el.innerHTML = `<div class="sv-title">${colors.map((c, i) => titleSvg('確変?!', c, `svT${i}`)).join('')}<b class="sv-heat"></b></div>`
       + (html ? `<div class="sv-board">${html}</div><b class="sv-ask"></b><div class="sv-stakes">${split.map((p, i) => (p > 0 ? `<span class="b-${L.BRANCHES[i]}">${BRANCH_TEXT[i]}\n${worth[i]}</span>` : '')).join('')}</div>` : '');
     layer.append(el);
@@ -1952,7 +1968,7 @@
     /* ---- 逆払い ---- */
     /* ---- ×0：積み上げた獲得予定が崩れて0になる ---- */
     zero(c, at, during) {
-      const g = c.after, W = g.reward || 0, had = g.base * (W + g.mult), left = totalOf(g.finished), words = !W ? ['帳消し'] : [g.hold === 'bet' ? '報酬ごと' : 'ルーレット分', '帳消し'], p = Math.min(10, Math.log2(g.mult)), o = wheel.center(), len = 0.7 + p * 0.05, T = 1.0;
+      const g = c.after, W = g.bonus || 0, had = W + g.base * g.mult, left = totalOf(g.finished), words = !W ? ['帳消し'] : [g.hold === 'bet' ? '報酬ごと' : 'ルーレット分', '帳消し'], p = Math.min(10, Math.log2(g.mult)), o = wheel.center(), len = 0.7 + p * 0.05, T = 1.0;
       let title;
       at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
       at(0.45, () => { FX.calm(true); dim('#0a0f1c', 0.86, 0.3); SFX.heart(1); vibrate(50); });
@@ -1974,7 +1990,7 @@
       return T + 0.35 + len + 0.95;
     },
     reverse(c, at, during) {
-      const g = c.after, W = g.reward || 0, lost = W > 0 && g.hold === 'bet', all = totalOf(g.finished), paid = lost ? all : g.finished.delta, p = Math.log2(g.mult), k = c.link, o = k ? k.o : wheel.center(), m = k ? k.m : FX.mesh(o.x, o.y, 8 + Math.round(p)), T = k ? 0 : 1.25;
+      const g = c.after, W = g.bonus || 0, lost = W > 0 && g.hold === 'bet', all = totalOf(g.finished), paid = lost ? all : g.finished.delta, p = Math.log2(g.mult), k = c.link, o = k ? k.o : wheel.center(), m = k ? k.m : FX.mesh(o.x, o.y, 8 + Math.round(p)), T = k ? 0 : 1.25;
       let title, off = () => {};
       if (!k) at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
       if (!k) at(0.5, () => { FX.calm(true); dim('#3a0009', 0.86, 0.35); SFX.heart(1.1); vibrate(50); });
@@ -2210,7 +2226,7 @@
   /* ================================================================
    * 設定・履歴・入力
    * ================================================================ */
-  const modals = [$('helpModal'), $('historyModal'), $('settingsModal')];
+  const modals = [$('helpModal'), $('historyModal'), $('settingsModal'), $('newsModal')];
   let opener = null;
   function modalOpen() { return modals.some((m) => !m.hidden); }
   function updateInert() {
@@ -2229,7 +2245,7 @@
     m.hidden = false;
     if (APP) history.pushState({ modal: 1 }, '');      // アプリとして開いているときは「戻る」で閉じられるようにする
     if (m === $('historyModal')) { renderRateHistory(); renderRecords(); renderHistory(); disarmReset(); }
-    if (m === $('helpModal')) { $('helpSpins').textContent = L.CONFIG.kakuhenSpins; $('helpSplit').textContent = pct(save.game.split[0] / 1000); $('helpLimit').textContent = save.game.limit; $('helpReward').textContent = save.settings.reward ? `${save.settings.reward}倍・「${save.settings.hold === 'bet' ? '賭ける' : '守る'}」` : '0倍（ルーレットだけ）'; renderShows(); }
+    if (m === $('helpModal')) { $('helpSpins').textContent = L.CONFIG.kakuhenSpins; $('helpSplit').textContent = pct(save.game.split[0] / 1000); $('helpLimit').textContent = save.game.limit; $('helpReward').textContent = save.settings.bonus ? `${fmt(save.settings.bonus)}ポイント・「${save.settings.hold === 'bet' ? '賭ける' : '守る'}」` : '0（ルーレットだけ）'; renderShows(); }
     m.firstElementChild.scrollTop = 0;
     updateInert();
     m.querySelector('.close').focus({ preventScroll: true });
@@ -2270,10 +2286,12 @@
   }
   function changeRate(patch, said) {
     adoptIfIdle();
+    const was = save.rate.settings.max;
     save = L.changeRate(save, patch);
     $('rateMsg').textContent = '';
     showRateChange();
-    toast(said || '保存しました');
+    const s = save.rate.settings, moved = (patch.max !== undefined || patch.min !== undefined) && s.max !== (patch.max === undefined ? was : patch.max);
+    toast(said || (moved ? `最高額を ${fmt(L.stepOf(s))}刻みの ${fmt(s.max)} にしました` : '保存しました'));
   }
   function showRateChange() {
     persist();
@@ -2284,6 +2302,7 @@
   const RATE_ERRORS = {
     range: () => `金額は ${fmt(L.CONFIG.rate.min)}〜${fmt(L.CONFIG.rate.max)} の数字で入力してください`,
     duplicate: () => '同じ金額がすでにあります',
+    step: () => `金額は${fmt(L.stepOf(save.rate.settings))}刻みです。一番近い金額は、すでにあります`,
     full: () => `金額は${L.CONFIG.rate.maxSteps}種類までです`,
     few: () => '金額は2種類以上必要です',
     chance: () => { const m = L.CONFIG.rate.least / 10; return `出現率は ${m}〜${(100 - m * (save.rate.table.values.length - 1)).toFixed(1)} の数字で入力してください`; },
@@ -2308,7 +2327,10 @@
     save = r.save;
     showRateChange();
     $('rateMsg').textContent = r.error && RATE_ERRORS[r.error] ? RATE_ERRORS[r.error]() : '';
-    if (!r.error) toast(editSaid(op, (v) => fmt(v)));
+    if (!r.error) {
+      const want = op.type === 'add' ? op.value : op.type === 'value' ? op.to : r.value, near = r.value !== want;      // 刻みにそろえた金額を知らせる
+      toast(near ? `${fmt(L.stepOf(save.rate.settings))}刻みの ${fmt(r.value)} に${op.type === 'add' ? 'して追加' : ''}しました` : editSaid(op, (v) => fmt(v)));
+    }
     return !r.error;
   }
   const rateList = itemList($('rateBars'), {
@@ -2424,10 +2446,10 @@
     $('base').value = save.settings.base;
   });
   // 打っている間も、期待値の表示はすぐ更新する
-  $('reward').addEventListener('input', () => { if ($('reward').value !== '') draft({ reward: Number($('reward').value) }); });
+  $('reward').addEventListener('input', () => { if ($('reward').value !== '') draft({ bonus: Number($('reward').value) }); });
   $('reward').addEventListener('change', () => {
-    change($('reward').value === '' ? {} : { reward: Number($('reward').value) });
-    $('reward').value = save.settings.reward;
+    change($('reward').value === '' ? {} : { bonus: Number($('reward').value) });
+    $('reward').value = save.settings.bonus;
   });
   $('reward').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('reward').blur(); });
   $('holdSeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) change({ hold: v }); });
@@ -2469,6 +2491,9 @@
   let stopped = false;
   $('skip').addEventListener('pointerdown', () => { stopped = !!active && active.stop(); });
   $('skip').addEventListener('click', () => { if (stopped) stopped = false; else if (active) active.skip(); });
+  $('newsLine').textContent = `${UPDATES[0][0].slice(5)}　${UPDATES[0][1]}`;
+  $('newsList').innerHTML = UPDATES.map(([date, title, items]) => `<li><time>${date}</time><b>${title}</b><ul>${items.map((t) => `<li>${t}</li>`).join('')}</ul></li>`).join('');
+  $('openNews').addEventListener('click', () => openModal($('newsModal')));
   $('openHelp').addEventListener('click', () => openModal($('helpModal')));
   for (const id of ['openHistory', 'resHistory', 'rrHistory']) $(id).addEventListener('click', () => openModal($('historyModal')));
   for (const id of ['openSettings', 'resSettings', 'rrSettings']) $(id).addEventListener('click', () => openModal($('settingsModal')));

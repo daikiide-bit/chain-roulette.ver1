@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const L = require('./logic.js');
 
 const FIRST = Object.assign({}, L.CONFIG.defaults);      // 初期設定
-L.CONFIG.defaults.reward = 0;      // 以前からのテストは、報酬0（ルーレットだけ）で変わらないことを確かめる。報酬のテストは最後にまとめる
+L.CONFIG.defaults.bonus = 0;      // 以前からのテストは、報酬0（ルーレットだけ）で変わらないことを確かめる。報酬のテストは最後にまとめる
 const S = (o) => Object.assign({}, L.CONFIG.defaults, o);
 const KEYS = Object.keys(L.CONFIG.wheels);
 /** 標準の盤面 */
@@ -653,7 +653,7 @@ test('自己ベストの更新は、過去の記録を超えたときだけ', ()
 });
 
 /* ---------------- レート決定ルーレット ---------------- */
-const RATE_CASES = [[100, 1000], [1, 1000000], [500, 520], [1, 3], [1, 2], [2000, 50000]];
+const RATE_CASES = [[100, 1000], [1, 1000000], [500, 1500], [7, 112], [100, 1700], [1, 3], [1, 2], [2000, 50000]];
 const FULL = 3600000;
 
 test('レート：最低額・最高額を含み、平均値が一致し、分散度を上げるとばらつきが増える', () => {
@@ -665,12 +665,13 @@ test('レート：最低額・最高額を含み、平均値が一致し、分�
       for (const spread of [0, 25, 50, 75, 100]) {
         const t = L.rateTable({ min, max, mean, spread, pins: [] }), name = [min, max, mean, spread].join();
         assert.equal(t.values[0], min); assert.equal(t.values.at(-1), max);
-        assert.ok(t.values.every((v, i) => Number.isInteger(v) && (!i || v > t.values[i - 1])), name);
+        assert.ok(t.values.every((v, i) => v % min === 0 && (!i || v > t.values[i - 1])), name);
+        assert.ok(t.values.length <= 16 && (max / min > 16 || t.values.length === max / min), name);
         assert.ok(Math.abs(t.mean - mean) <= (max - min) * 1e-4, `${name}: 平均 ${t.mean}`);
         assert.ok(t.values.length <= 2 || t.sd > prev, `${name}: ${t.sd} <= ${prev}`);
         prev = t.sd;
         assert.equal(t.w.reduce((a, b) => a + b), FULL);
-        assert.ok(Math.min(...t.w) >= 0.0249 * FULL, `${name} ${t.w}`);
+        assert.ok(Math.min(...t.w) >= 0.0124 * FULL, `${name} ${t.w}`);
         assert.ok(t.slices.every((s, i) => s !== t.slices[(i + 1) % t.slices.length]), `${name} 同じ金額が隣り合う ${t.slices}`);
       }
     }
@@ -720,7 +721,7 @@ test('レート：連チャンルーレットとは独立していて、互い�
 test('レート：最低額と最高額の逆転・範囲外・壊れたデータを正しく直す', () => {
   const ok = (s) => { const r = s.rate.settings, m = L.rateMeanRange(r); return r.min < r.max && r.mean >= m.min && r.mean <= m.max; };
   let s = L.changeRate(L.newSave(), { min: 2000 });
-  assert.deepEqual([s.rate.settings.min, s.rate.settings.max], [2000, 2900]);
+  assert.deepEqual([s.rate.settings.min, s.rate.settings.max], [2000, 20000]);
   assert.ok(ok(s));
   for (const p of [{ max: 50 }, { min: 1e9 }, { max: -5 }, { mean: 1e9 }, { mean: -1 }, { spread: 999 }, { min: NaN, mean: 'x' }]) { s = L.changeRate(s, p); assert.ok(ok(s), JSON.stringify(p)); }
   for (const rate of [null, 3, { settings: { min: 5, max: 1 } }, { table: { w: [1] }, pending: { id: 'a', index: 0, offset: 0 } }]) {
@@ -733,7 +734,8 @@ test('レート：最低額と最高額の逆転・範囲外・壊れたデー�
 const edit = (s, op) => { const r = L.editRate(s, op); assert.equal(r.error, null, JSON.stringify(op)); return r.save; };
 /** 盤面・設定・平均がそろっていることを確かめる */
 function checkRate(s, name) {
-  const r = s.rate.settings, t = L.rateTable(r), n = t.values.length;
+  const r = s.rate.settings, t = L.rateTable(r), n = t.values.length, st = L.stepOf(r);
+  assert.ok(t.values.every((v) => v % st === 0 && v <= 1e6), `${name}: ${st}刻み ${t.values}`);
   assert.deepEqual([r.min, r.max], [t.values[0], t.values.at(-1)], name);
   assert.deepEqual(s.rate.table, { values: t.values, slices: t.slices, w: t.w }, name);
   assert.ok(t.values.every((v, i) => Number.isInteger(v) && (!i || v > t.values[i - 1])), name);
@@ -747,54 +749,90 @@ function checkRate(s, name) {
   assert.deepEqual(L.sanitize(JSON.parse(JSON.stringify(s))).rate, s.rate, `${name}: 再読込`);
 }
 
-test('レート編集：金額を変更・追加・削除でき、平均値と分散度は保たれる', () => {
+test('レート：金額は最低額刻み。最低額・最高額を変えると刻みも変わり、最高額は倍数にそろう', () => {
+  const at = (p) => { const s = L.changeRate(L.newSave(), p); checkRate(s, JSON.stringify(p)); return s.rate.table.values; };
+  assert.deepEqual(at({}), [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
+  assert.deepEqual(at({ min: 250 }), [250, 500, 750, 1000]);
+  assert.deepEqual(at({ min: 300 }), [300, 600, 900]);
+  assert.deepEqual(at({ max: 1290 }).at(-1), 1200);
+  assert.deepEqual(at({ min: 800 }), [800, 1600]);
+  assert.deepEqual(at({ min: 50, max: 800 }).length, 16);
+  assert.deepEqual(at({ max: 57 }), [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55]);
+  for (const p of [{ max: 1e6 }, { min: 7, max: 99999 }, { min: 999999 }, { min: 1, max: 1e6 }]) { const v = at(p); assert.ok(v.length >= 2 && v.length <= 16); }
+});
+
+test('レート：刻みがなかった頃の保存データ。回転中のスピンは元の盤面のまま決まり、そのあと新しい刻みになる', () => {
+  const raw = (s) => JSON.parse(JSON.stringify(s)), v = [100, 140, 220, 350, 450, 650, 800, 1000], w = v.map(() => FULL / 8), slices = v.map((_, i) => i);
+  const old = raw(L.newSave());
+  old.rate.table = { values: v, slices, w }; old.rate.rotation = 10; delete old.rate.settings.step;
+  const idle = L.sanitize(old); checkRate(idle, '自動');
+  assert.deepEqual(idle.rate.table.values, [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
+  old.rate.pending = { id: 'p', index: 1, offset: 0.1 };
+  const spin = L.sanitize(old);
+  assert.deepEqual([spin.rate.table.values, spin.rate.pending], [v, old.rate.pending]);
+  const done = L.commitRate(spin, 'p');
+  assert.equal(done.result.value, 140);
+  const again = L.sanitize(raw(done.save));
+  assert.deepEqual(again.rate.table.values, v, '結果の表示中');
+  checkRate(L.clearRate(again), '閉じたあと');
+  const hand = raw(L.newSave());
+  delete hand.rate.table; Object.assign(hand.rate.settings, { values: [100, 140, 160, 350, 1000], pins: [{ k: 140, p: 200 }, { k: 1000, p: 50 }] }); delete hand.rate.settings.step;
+  const h = L.sanitize(hand); checkRate(h, '手で決めた金額');
+  assert.deepEqual([h.rate.table.values, h.rate.settings.step], [[100, 200, 400, 1000], 100]);
+});
+
+test('レート編集：金額を変更・追加・削除でき、刻みにそろい、平均値と分散度は保たれる', () => {
   let s = L.newSave();
-  s = edit(s, { type: 'value', from: 140, to: 150 }); checkRate(s, '変更');
-  assert.deepEqual(s.rate.table.values, [100, 150, 220, 350, 450, 650, 800, 1000]);
-  s = edit(s, { type: 'add', value: 5000 }); checkRate(s, '追加');
+  s = edit(s, { type: 'remove', value: 500 }); checkRate(s, '削除');
+  s = edit(s, { type: 'value', from: 1000, to: 1200 }); checkRate(s, '変更');
+  assert.deepEqual(s.rate.table.values, [100, 200, 300, 400, 600, 700, 800, 900, 1200]);
+  const r = L.editRate(s, { type: 'add', value: 4980 }); s = r.save; checkRate(s, '追加');
+  assert.equal(r.value, 5000, '刻みにそろえた金額を返す');
   assert.deepEqual([s.rate.settings.max, s.rate.settings.mean, s.rate.settings.spread], [5000, 400, 50]);
-  s = edit(s, { type: 'value', from: 5000, to: 50 }); checkRate(s, '最高額を最低額側へ');
-  assert.deepEqual(s.rate.table.values, [50, 100, 150, 220, 350, 450, 650, 800, 1000]);
-  s = edit(s, { type: 'remove', value: 50 }); checkRate(s, '削除');
-  assert.equal(s.rate.settings.min, 100);
-  s = L.changeRate(s, { mean: 500, spread: 90 }); checkRate(s, '平均と分散');
-  assert.deepEqual(s.rate.table.values, [100, 150, 220, 350, 450, 650, 800, 1000], '平均値を動かしても金額はそのまま');
-  s = L.changeRate(s, { min: 200 }); checkRate(s, '最低額');
-  assert.deepEqual(s.rate.table.values, [200, 220, 350, 450, 650, 800, 1000]);
-  s = L.changeRate(s, { max: 700 }); checkRate(s, '最高額');
-  assert.deepEqual(s.rate.table.values, [200, 220, 350, 450, 650, 700]);
-  assert.equal(L.changeRate(s, { values: null }).rate.settings.values, null);
+  for (const v of [900, 800, 700, 600]) s = edit(s, { type: 'remove', value: v });
+  s = edit(s, { type: 'remove', value: 100 }); checkRate(s, '最低の金額を削除');
+  assert.deepEqual([s.rate.table.values, L.stepOf(s.rate.settings)], [[200, 300, 400, 1200, 5000], 100], '削除しても刻みは変わらない');
+  s = L.changeRate(s, { mean: 900, spread: 90 }); checkRate(s, '平均と分散');
+  assert.deepEqual(s.rate.table.values, [200, 300, 400, 1200, 5000], '平均値を動かしても金額はそのまま');
+  const low = edit(s, { type: 'value', from: 200, to: 150 }); checkRate(low, '最低の金額を書きかえ');
+  assert.deepEqual([low.rate.table.values, L.stepOf(low.rate.settings)], [[150, 300, 450, 1200, 4950], 150]);
+  const up = L.changeRate(s, { min: 250 }); checkRate(up, '最低額');
+  assert.deepEqual(up.rate.table.values, [250, 500, 1250, 5000]);
+  s = L.changeRate(s, { max: 1250 }); checkRate(s, '最高額');
+  assert.deepEqual(s.rate.table.values, [200, 300, 400, 1200]);
+  const auto = L.changeRate(s, { values: null }); checkRate(auto, '自動に戻す');
+  assert.deepEqual([auto.rate.settings.values, auto.rate.table.values], [null, [200, 400, 600, 800, 1000, 1200]]);
 });
 
 const rp = (s) => L.rateTable(s.rate.settings).units.map((u) => Math.round(u / 360) / 100);
 test('レート編集：入力した確率は固定され、残りで合計100%になる', () => {
-  let s = L.newSave();
-  const want = { 100: 30, 140: 20, 220: 15, 350: 12.5, 450: 10, 650: 7, 800: 5 };
+  let s = edit(edit(L.newSave(), { type: 'remove', value: 900 }), { type: 'remove', value: 600 });
+  const want = { 100: 30, 200: 20, 300: 15, 400: 12.5, 500: 10, 700: 7, 800: 5 };
   for (const v of Object.keys(want)) { s = edit(s, { type: 'chance', value: Number(v), percent: want[v] }); checkRate(s, v); }
   assert.deepEqual(rp(s), [30, 20, 15, 12.5, 10, 7, 5, 0.5], '順に入れた値がすべて残り、最後が自動で決まる');
   s = edit(s, { type: 'chance', value: 1000, percent: 10 }); checkRate(s, '固定が古いものから調整');
   assert.deepEqual(rp(s), [20.5, 20, 15, 12.5, 10, 7, 5, 10]);
   s = edit(s, { type: 'value', from: 1000, to: 3000 }); checkRate(s, '確率を保って金額変更');
   assert.deepEqual([rp(s).at(-1), s.rate.settings.pins.at(-1)], [10, { k: 3000, p: 100 }]);
-  s = edit(s, { type: 'remove', value: 140 }); checkRate(s, '削除分は残りへ');
-  s = edit(s, { type: 'add', value: 500 }); checkRate(s, '追加');
+  s = edit(s, { type: 'remove', value: 200 }); checkRate(s, '削除分は残りへ');
+  s = edit(s, { type: 'add', value: 600 }); checkRate(s, '追加');
   s = edit(s, { type: 'chance', value: 3000, percent: null }); assert.ok(!s.rate.settings.pins.some((x) => x.k === 3000)); checkRate(s, '固定解除');
 });
 
 test('レート編集：固定した金額の確率を変えずに、平均値と分散度を動かせる', () => {
   let s = edit(L.newSave(), { type: 'chance', value: 1000, percent: 5 });
   const before = rp(s);
-  s = edit(s, { type: 'pin', value: 220, on: true }); checkRate(s, '今の確率で固定');
+  s = edit(s, { type: 'pin', value: 300, on: true }); checkRate(s, '今の確率で固定');
   rp(s).forEach((x, i) => near(x, before[i], 0.6, '固定するだけでは、ほかはほとんど動かない'));
-  const [a, b] = [rp(s)[2], rp(s)[7]], mean = s.rate.settings.mean;
+  const [a, b] = [rp(s)[2], rp(s)[9]], mean = s.rate.settings.mean;
   let prev = 0;
   for (const spread of SPREADS) {
     const t = L.changeRate(s, { spread }); checkRate(t, `分散度${spread}`);
-    assert.deepEqual([rp(t)[2], rp(t)[7], t.rate.settings.mean], [a, b, mean]);
+    assert.deepEqual([rp(t)[2], rp(t)[9], t.rate.settings.mean], [a, b, mean]);
     const { sd } = L.rateTable(t.rate.settings); assert.ok(sd > prev, `${sd} <= ${prev}`); prev = sd;
   }
   s = L.changeRate(s, { mean: 300 }); checkRate(s, '平均値');
-  assert.deepEqual([rp(s)[2], rp(s)[7], s.rate.settings.mean], [a, b, 300]);
+  assert.deepEqual([rp(s)[2], rp(s)[9], s.rate.settings.mean], [a, b, 300]);
   // 旧形式（確率の一覧）の保存データ
   const old = JSON.parse(JSON.stringify(L.newSave()));
   old.rate.settings = { min: 100, max: 900, mean: 480, spread: 50, values: [100, 500, 900], probs: [300, 450, 250], pins: [500] };
@@ -806,7 +844,7 @@ test('レート編集：固定した金額の確率を変えずに、平均値�
 test('レート編集：できない編集は何も変えない。回転中は編集できない', () => {
   let s = L.newSave();
   for (const [op, error] of [[{ type: 'add', value: 100 }, 'duplicate'], [{ type: 'add', value: 0 }, 'range'], [{ type: 'add', value: NaN }, 'range'], [{ type: 'add', value: 2e6 }, 'range'],
-    [{ type: 'value', from: 100, to: 140 }, 'duplicate'], [{ type: 'value', from: 1, to: 5 }, 'missing'], [{ type: 'chance', value: 100, percent: 0 }, 'chance'],
+    [{ type: 'value', from: 100, to: 200 }, 'duplicate'], [{ type: 'add', value: 140 }, 'step'], [{ type: 'value', from: 300, to: 420 }, 'step'], [{ type: 'value', from: 1, to: 5 }, 'missing'], [{ type: 'chance', value: 100, percent: 0 }, 'chance'],
     [{ type: 'chance', value: 100, percent: 97 }, 'chance'], [{ type: 'chance', value: 100, percent: NaN }, 'chance']]) {
     const r = L.editRate(s, op);
     assert.equal(r.error, error, JSON.stringify(op)); assert.equal(r.save, s);
@@ -849,7 +887,7 @@ test('アプリ化：sw.js の版が、配るファイルの中身と一致す�
 const close = (a, b, d, t) => assert.ok(Math.abs(a - b) <= d, `${t || ''} ${a} / ${b}`);
 /** 終わり方 result・倍率 mult で精算した save を返す */
 function ended(set, mult, result, via) {
-  let s = L.changeSettings(L.newSave(), Object.assign({ base: 100, reward: 10, vary: false }, set));
+  let s = L.changeSettings(L.newSave(), Object.assign({ base: 100, bonus: 1000, vary: false }, set));
   const n = Math.log2(mult);
   s = Object.assign({}, s, { game: Object.assign({}, s.game, { chain: n, mult }) });
   const c = L.tableOf(s.game).cells;
@@ -858,15 +896,17 @@ function ended(set, mult, result, via) {
   return L.commitSpin(s, s.game.pending.id, via ? (result === 'reverse' ? 0.7 : 0.95) : undefined).save;
 }
 
-test('報酬：初期値は10倍・守る。整数 0〜100 に収め、ゲームの途中は変えられない', () => {
-  assert.deepEqual([FIRST.reward, FIRST.hold], [10, 'keep']);
+test('報酬：初期値は1,000ポイント・守る。整数 0〜1億に収め、基準ポイントを変えても額は変わらない。ゲームの途中は変えられない', () => {
+  assert.deepEqual([FIRST.bonus, FIRST.hold], [1000, 'keep']);
   let s = L.newSave();
-  for (const [v, want] of [[10, 10], [-3, 0], [250, 100], [7.9, 7], ['abc', 7], [NaN, 7], [0, 0]]) { s = L.changeSettings(s, { reward: v }); assert.equal(s.settings.reward, want); assert.equal(s.game.reward, want); }
+  for (const [v, want] of [[2500, 2500], [-3, 0], [2e9, 1e8], [777.9, 777], ['abc', 777], [NaN, 777], [0, 0]]) { s = L.changeSettings(s, { bonus: v }); assert.equal(s.settings.bonus, want); assert.equal(s.game.bonus, want); }
   s = L.changeSettings(s, { hold: 'x' }); assert.equal(s.settings.hold, 'keep');
-  s = L.changeSettings(s, { reward: 10, hold: 'bet' });
+  s = L.changeSettings(s, { bonus: 1000, hold: 'bet' });
+  s = L.changeSettings(s, { base: 30 });
+  assert.deepEqual([s.settings.bonus, s.game.bonus], [1000, 1000]);
   s = L.beginSpin(s, 0);
-  const t = L.changeSettings(s, { reward: 50, hold: 'keep' });
-  assert.deepEqual([t.settings.reward, t.settings.hold, t.game.reward, t.game.hold], [10, 'bet', 10, 'bet']);
+  const t = L.changeSettings(s, { bonus: 50, hold: 'keep' });
+  assert.deepEqual([t.settings.bonus, t.settings.hold, t.game.bonus, t.game.hold], [1000, 'bet', 1000, 'bet']);
 });
 
 test('報酬：守る・賭けるの点数。「確変?!」から分岐しても同じ。履歴・合計・集計が一致する', () => {
@@ -874,7 +914,7 @@ test('報酬：守る・賭けるの点数。「確変?!」から分岐しても
   for (const hold of ['keep', 'bet']) for (const r in want[hold]) for (const via of r === 'zero' || r === 'reverse' ? [false, true] : [false]) {
     const s = ended({ hold }, 2, r, via), f = s.game.finished, h = s.history[0], [delta, reward] = want[hold][r], all = delta + reward;
     assert.deepEqual([f.result, f.delta, f.reward, !!f.via], [r, delta, reward, via], hold + r);
-    assert.deepEqual([h.delta, h.reward, h.stake, h.hold], [delta, reward, 10, hold]);
+    assert.deepEqual([h.delta, h.reward, h.stake, h.hold], [delta, reward, 1000, hold]);
     assert.deepEqual([s.records.total, s.records.sum, s.records.all, s.records.games], [all, delta, [1, all], 1]);
     assert.equal(s.records.plus, delta > 0 ? 1 : 0, 'プラス率はルーレット分で数える');
     const g = Object.assign({}, s.game, { mult: 2 });
@@ -882,16 +922,16 @@ test('報酬：守る・賭けるの点数。「確変?!」から分岐しても
     const again = L.sanitize(JSON.parse(JSON.stringify(s)));
     if (r !== 'complete') assert.deepEqual(again, s, '再読込しても変わらない');      // COMPLETE は、上限を2回に縮めて試している
   }
-  assert.equal(Object.is(ended({ hold: 'bet', reward: 0 }, 2, 'reverse').game.finished.reward, 0), true);
+  assert.equal(Object.is(ended({ hold: 'bet', bonus: 0 }, 2, 'reverse').game.finished.reward, 0), true);
 });
 
 test('報酬：計算値が仕様の表と一致する', () => {
-  const at = (set, mode) => { const g = L.newGame(S(Object.assign({ reward: 10 }, set))); return L.outlook(mode ? Object.assign(g, { chain: 1, mult: 2, mode, left: mode === 'kakuhen' ? 3 : 0 }) : g); };
+  const at = (set, mode) => { const g = L.newGame(S(Object.assign({ bonus: 1000 }, set))); return L.outlook(mode ? Object.assign(g, { chain: 1, mult: 2, mode, left: mode === 'kakuhen' ? 3 : 0 }) : g); };
   for (const [hold, avg, sd, below, normal, kaku, five, ten] of [['keep', 17.814, 28.026, 1.6, 20.563, 38.823, 13.716, 41.468], ['bet', 12.63, 31.116, 20.74, 15.443, 32.707, 8.715, 36.217]]) {
-    const r = L.rewardStats(S({ reward: 10, hold }));
+    const r = L.rewardStats(S({ bonus: 1000, hold }));
     close(r.avg, avg, 1e-3); close(r.sd, sd, 1e-3); close(r.below * 100, below, 0.01);
     close(at({ hold }), avg, 1e-3); close(at({ hold }, 'normal'), normal, 1e-3); close(at({ hold }, 'kakuhen'), kaku, 1e-3);
-    close(L.rewardStats(S({ reward: 10, hold, limit: 5 })).avg, five, 1e-3); close(L.rewardStats(S({ reward: 10, hold, limit: 10 })).avg, ten, 1e-3);
+    close(L.rewardStats(S({ bonus: 1000, hold, limit: 5 })).avg, five, 1e-3); close(L.rewardStats(S({ bonus: 1000, hold, limit: 10 })).avg, ten, 1e-3);
   }
   for (const hold of ['keep', 'bet']) for (const limit of L.CONFIG.limits) for (const kakuhen of [true, false]) {
     const s = S({ hold, limit, kakuhen }), a = L.analyze(s), r = L.rewardStats(s);
@@ -901,9 +941,9 @@ test('報酬：計算値が仕様の表と一致する', () => {
 });
 
 test('報酬：全分岐を実際の精算でたどった平均・標準偏差・マイナスの確率と一致する', () => {
-  const sets = [{}, { limit: 5, reward: 3 }, { kakuhen: false, reward: 100 }, { spread: 90, avg: 2, reward: 1, limit: 5 }];
+  const sets = [{}, { limit: 5, base: 7, bonus: 25 }, { kakuhen: false, bonus: 100 }, { spread: 90, avg: 2, bonus: 1, limit: 5 }, { base: 3, bonus: 2, limit: 5 }];
   for (const hold of ['keep', 'bet']) for (const set of sets) {
-    const s = S(Object.assign({ base: 1, reward: 10, hold }, set)), got = { avg: 0, sq: 0, below: 0 };
+    const s = S(Object.assign({ base: 1, bonus: 10, hold }, set)), got = { avg: 0, sq: 0, below: 0 };
     let heads = new Map([['', [L.newGame(s), 1]]]);      // 同じ状態をまとめながら、1スピンずつ進める
     while (heads.size) {
       const next = new Map();
@@ -913,7 +953,7 @@ test('報酬：全分岐を実際の精算でたどった平均・標準偏差�
         for (const [k, [i, q]] of once) for (const [b, w] of k === 'kakuhen' ? g.split.map((x, n) => [n, x / 1000]) : [[0, 1]]) {
           if (!w) continue;
           const a = L.applyCell(g, i, b).after, P = p * q * w;
-          if (a.finished) { const v = a.finished.delta + a.finished.reward; got.avg += P * v; got.sq += P * v * v; if (v < 0) got.below += P; continue; }
+          if (a.finished) { const v = (a.finished.delta + a.finished.reward) / s.base; got.avg += P * v; got.sq += P * v * v; if (v < 0) got.below += P; continue; }
           const id = [a.chain, a.mode, a.left, a.mult].join(), old = next.get(id);
           next.set(id, [a, P + (old ? old[1] : 0)]);
         }
@@ -926,7 +966,7 @@ test('報酬：全分岐を実際の精算でたどった平均・標準偏差�
 });
 
 test('報酬：再読込・別タブ・連打で二重に加算されない', () => {
-  let s = L.changeSettings(L.newSave(), { reward: 10, hold: 'keep', vary: false });
+  let s = L.changeSettings(L.newSave(), { bonus: 1000, hold: 'keep', vary: false });
   s = L.beginSpin(s, L.tableOf(s.game).cells.indexOf('zero'));
   const id = s.game.pending.id, tab = L.sanitize(JSON.parse(JSON.stringify(s)));
   assert.deepEqual(tab.game, s.game);
@@ -941,39 +981,53 @@ test('報酬：再読込・別タブ・連打で二重に加算されない', ()
 });
 
 test('報酬：古い保存データ。合計と最高連チャンを保ち、途中のゲームは報酬0で最後まで遊べる', () => {
-  const strip = (x) => { const s = JSON.parse(JSON.stringify(x)); for (const o of [s.settings, s.game]) { delete o.reward; delete o.hold; } delete s.records.all; for (const h of s.history) { delete h.reward; delete h.stake; delete h.hold; } if (s.game.finished) delete s.game.finished.reward; return s; };
-  L.CONFIG.defaults.reward = 10;
+  const strip = (x) => { const s = JSON.parse(JSON.stringify(x)); for (const o of [s.settings, s.game]) { delete o.bonus; delete o.hold; } delete s.records.all; for (const h of s.history) { delete h.reward; delete h.stake; delete h.hold; } if (s.game.finished) delete s.game.finished.reward; return s; };
+  L.CONFIG.defaults.bonus = 1000;
   try {
-    const was = L.changeSettings(L.newSave(), { reward: 0, vary: false });
+    const was = L.changeSettings(L.newSave(), { bonus: 0, vary: false });
     was.records = Object.assign({}, was.records, { total: 54321, best: 6, games: 9, plus: 5, sum: 1200 });
     was.history = [{ id: 'h', result: 'stop', chain: 1, mult: 2, delta: 200, kakuhen: false, super: false, via: false }];
     const fresh = L.sanitize(strip(was));
-    assert.deepEqual([fresh.settings.reward, fresh.settings.hold, fresh.game.reward, fresh.game.hold], [10, 'keep', 10, 'keep']);
+    assert.deepEqual([fresh.settings.bonus, fresh.settings.hold, fresh.game.bonus, fresh.game.hold], [1000, 'keep', 1000, 'keep']);
     assert.deepEqual([fresh.records.total, fresh.records.best, fresh.records.sum, fresh.records.all], [54321, 6, 1200, [0, 0]]);
     assert.deepEqual([fresh.history[0].delta, fresh.history[0].stake], [200, 0]);
     let mid = L.beginSpin(was, L.tableOf(was.game).cells.indexOf('x2'));
     mid = L.commitSpin(mid, mid.game.pending.id).save;
     for (const g of [mid, L.beginSpin(mid, L.tableOf(mid.game).cells.indexOf('stop'))]) {
       let s = L.sanitize(strip(g));
-      assert.deepEqual([s.game.id, s.game.reward, s.game.hold, s.settings.reward], [g.game.id, 0, 'keep', 10]);
+      assert.deepEqual([s.game.id, s.game.bonus, s.game.hold, s.settings.bonus], [g.game.id, 0, 'keep', 1000]);
       if (!s.game.pending) s = L.beginSpin(s, L.tableOf(s.game).cells.indexOf('stop'));
       s = L.commitSpin(s, s.game.pending.id).save;
       assert.deepEqual([s.game.finished.delta, s.game.finished.reward, s.records.total, s.records.all], [200, 0, 54521, [1, 200]]);
       const done = L.sanitize(strip(s));
       assert.deepEqual([done.game.finished.reward, done.records.total], [0, 54521]);
-      assert.equal(L.nextGame(done).game.reward, 10);
+      assert.equal(L.nextGame(done).game.bonus, 1000);
     }
-    for (const bad of [{ reward: 'x' }, { reward: 500 }, { reward: 1.5 }, { hold: 'all' }, { hold: null }]) {
+    for (const bad of [{ bonus: 'x' }, { bonus: 5e9 }, { bonus: 1.5 }, { hold: 'all' }, { hold: null }]) {
       const raw = JSON.parse(JSON.stringify(mid)); Object.assign(raw.game, bad); Object.assign(raw.settings, bad); raw.records.all = 'x';
       const s = L.sanitize(raw);
-      assert.ok(Number.isInteger(s.settings.reward) && s.settings.reward <= 100 && L.CONFIG.hold.includes(s.settings.hold));
-      assert.deepEqual([s.game.reward, s.game.hold, s.records.all], [0, 'keep', [0, 0]]);
+      assert.ok(Number.isInteger(s.settings.bonus) && s.settings.bonus <= 1e8 && L.CONFIG.hold.includes(s.settings.hold));
+      assert.deepEqual([s.game.bonus, s.game.hold, s.records.all], [0, 'keep', [0, 0]]);
     }
-  } finally { L.CONFIG.defaults.reward = 0; }
+  } finally { L.CONFIG.defaults.bonus = 0; }
+});
+
+test('報酬：倍率で保存していた頃のデータは、同じ額のポイントに換算する。途中のゲームと結果は変わらない', () => {
+  const old = (x) => { const s = JSON.parse(JSON.stringify(x)); for (const o of [s.settings, s.game]) { o.reward = o.bonus / o.base; delete o.bonus; } return s; };
+  for (const hold of ['keep', 'bet']) {
+    let s = L.changeSettings(L.newSave(), { base: 250, bonus: 250 * 12, hold, vary: false });
+    assert.deepEqual(L.sanitize(old(s)), s);
+    s = L.beginSpin(s, L.tableOf(s.game).cells.indexOf('reverse'));
+    const a = L.sanitize(old(s));
+    assert.deepEqual(a, s, '回転中');
+    const done = L.commitSpin(a, a.game.pending.id).save;
+    assert.equal(done.records.total, hold === 'keep' ? 2750 : -3250);
+    assert.deepEqual(L.sanitize(old(done)), done, '結果の表示中');
+  }
 });
 
 for (const hold of ['keep', 'bet']) test(`100万ゲーム（${hold}）：無作為にタップした実際の精算の平均が、計算値の±0.15倍以内`, () => {
-  let s = L.changeSettings(L.newSave(), { base: 1, reward: 10, hold, timing: 'none' }), total = 0;
+  let s = L.changeSettings(L.newSave(), { base: 1, bonus: 10, hold, timing: 'none' }), total = 0;
   const N = 1000000, r = L.rewardStats(s.settings);
   for (let n = 0; n < N; n++) {
     while (!s.game.finished) { s = L.beginSpin(s); s = L.commitSpin(s, s.game.pending.id, L.waitsTap(s.game) ? L.randomSpot() : undefined).save; }
