@@ -1,0 +1,1093 @@
+/*
+ * logic.js — 抽選・計算・モード移行・保存データ（画面には一切触れない）
+ * ブラウザでは window.RouletteLogic、Node では require() で利用する。
+ */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.RouletteLogic = api;
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------
+   * 設定データ（配分を変えるときは、ここだけを編集する）
+   * wheels は盤面ごとの項目と出現率（%、合計100）。当選確率は常にマスの幅（角度）と等しい。
+   *   stop: 獲得して終了　reverse: 失って終了　zero: ×0（帳消し。0ポイントで終了）
+   *   x2〜x9: 倍率を掛けて続行　super: ×2 で続行し、超確変へ
+   *   kakuhen:「確変?!」。止まると、shows の演出のどれかになる。タップしたタイミングで、
+   *            確変（×2 で続行し確変へ）・逆払い・×0 のどれかに決まる。通常の盤面だけに置ける
+   * layout は標準の並び順（針の位置から時計回り）。項目を編集すると自動で並べる。
+   * ------------------------------------------------------------------ */
+  const CONFIG = {
+    wheels: {
+      normal:    { stop: 35, x2: 37.5, kakuhen: 20, reverse: 5, zero: 2.5 },
+      kakuhen:   { stop: 10, x2: 62.5, super: 12.5, reverse: 10, zero: 5 },
+      super:     { stop: 12.5, x2: 87.5 },
+      noKakuhen: { stop: 35, x2: 50, reverse: 10, zero: 5 },
+    },
+    layout: {
+      normal:    ['x2', 'stop', 'kakuhen', 'x2', 'zero', 'stop', 'kakuhen', 'x2', 'reverse', 'stop'],
+      kakuhen:   ['x2', 'stop', 'x2', 'super', 'x2', 'zero', 'x2', 'reverse', 'x2'],
+      super:     ['x2', 'x2', 'x2', 'x2', 'x2', 'x2', 'x2', 'stop'],
+      noKakuhen: ['x2', 'stop', 'x2', 'stop', 'x2', 'zero', 'stop', 'x2', 'reverse'],
+    },
+    // 盤面ごとに追加できる項目（×2〜×9 はどの盤面にも追加できる）
+    addable: {
+      normal: ['stop', 'zero', 'reverse', 'kakuhen', 'super'],
+      kakuhen: ['stop', 'zero', 'reverse', 'super'],
+      super: ['stop', 'zero'],
+      noKakuhen: ['stop', 'zero', 'reverse'],
+    },
+    item: { max: 10, multMin: 2, multMax: 9, least: 5, added: 50 },   // least: 出現率の下限、added: 追加した項目の出現率（0.1%単位）
+    splitMin: 10,               //「確変?!」のうち、本物の確変に残す下限（0.1%単位）
+    //「確変?!」の演出（期待度の低い順）。a: 確変になる回のうち、b: 逆払い・×0になる回のうち、この演出が出る割合（%、縦の合計100）。
+    // 演出ごとの確変率はここから計算する（showTable）。どんな値でも、全体の割合は分岐の設定と一致する
+    shows: {
+      panel:  { a: 45, b: 75 },
+      door:   { a: 28, b: 21 },
+      croon:  { a: 22, b: 4 },
+      notice: { a: 5, b: 0 },
+    },
+    kakuhenSpins: 3,            // 確変の継続スピン数
+    limits: [5, 7, 10],         // 選択できる連チャン上限
+    base: { min: 1, max: 1000000 },
+    stopMargin: 0.12,           // 停止位置が境界に近づける限界（マス幅に対する割合）
+    historySize: 20,
+    tuning: {
+      tilt: 2.8,                // 平均点数を動かせる広さ
+      swing: 0.8,               // 分散度を動かせる広さ
+      floor: 0.025,             // 自動で動かす項目の、出現率の下限
+    },
+    // レート決定ルーレット（連チャンなし・1スピンで金額が決まる）
+    rate: {
+      min: 1, max: 1000000,     // 設定できる金額の範囲
+      steps: 8,                 // 自動で作る金額の種類
+      maxSteps: 16,             // 手で追加できる上限
+      least: 5,                 // 出現率の下限（0.1%単位。5 = 0.5%）
+      minCell: 0.025,           // 1種類の最小確率
+      split: [0.2, 0.42],       // この確率以上の金額は、2マス・3マスに分けて散らす
+      historySize: 20,
+      // values: 手で決めた金額（null は自動）、pins: 出現率を固定した金額 {k: 金額, p: 0.1%単位}（古い順）
+      defaults: { min: 100, max: 1000, mean: 400, spread: 50, values: null, pins: [] },
+    },
+    defaults: {
+      avg: null,                // 平均点数（基準ポイント比）。null は標準の配分
+      spread: 50,               // 分散度（0〜100）。50 は標準の配分
+      items: null,              // 編集した項目 {盤面: [{k: 項目, p: 0.1%単位}]}。null は標準
+      pins: {},                 // 出現率を固定した項目 {盤面: [{k, p}]}（古い順）
+      split: { reverse: 250, zero: 125 },      //「確変?!」のうち逆払い・×0 になる割合（0.1%単位）。残りが確変
+      base: 100, limit: 7, kakuhen: true,
+      vary: true,               //「確変?!」の演出。true: 期待度で変化、false: パネルのみ
+      sound: true, vibrate: true, short: false, auto: false,
+    },
+  };
+
+  /** 倍率。続行しない項目は 0 */
+  const multOf = (k) => (k === 'kakuhen' || k === 'super' ? 2 : /^x[2-9]$/.test(k) ? Number(k[1]) : 0);
+  const continues = (k) => multOf(k) > 0;
+
+  /* ---------------- 乱数 ---------------- */
+  function u32() {
+    const a = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(a);
+    return a[0];
+  }
+
+  /** 0〜n-1 の偏りのない整数（端数は棄却する） */
+  function randomInt(n) {
+    const max = Math.floor(4294967296 / n) * n;
+    let v;
+    do { v = u32(); } while (v >= max);
+    return v % n;
+  }
+
+  /** マス内の停止位置。-0.5〜0.5 がマスの両端で、境界付近は除外する */
+  function randomOffset() {
+    return ((u32() / 4294967296) * 2 - 1) * (0.5 - CONFIG.stopMargin);
+  }
+
+  function newId() {
+    return Date.now().toString(36) + '-' + u32().toString(36) + u32().toString(36);
+  }
+
+  /* ---------------- 配分 ---------------- */
+  function wheelKey(game) {
+    if (!game.kakuhen) return 'noKakuhen';
+    return game.mode;
+  }
+  /** 今の盤面 { cells: マスの並び, w: 各マスの幅 } */
+  const tableOf = (game, key) => game.table[key || wheelKey(game)];
+
+  /* マスの幅は整数で持つ。1周 = FULL。抽選もこの整数で行うので、表示幅と確率がずれない */
+  const FULL = 3600000;
+  const equal = (n) => new Array(n).fill(FULL / n);
+  const widths = (w) => (typeof w === 'number' ? equal(w) : w);
+  const sum = (a) => a.reduce((x, y) => x + y, 0);
+
+  /**「確変?!」の分岐先と、その割合（0.1%単位、合計1000） */
+  const BRANCHES = ['kakuhen', 'reverse', 'zero'];
+  const splitOf = (s) => [1000 - s.split.reverse - s.split.zero, s.split.reverse, s.split.zero];
+
+  /** 帯の上の位置 x（0〜1）にある分岐先 */
+  function branchAt(split, x) {
+    const last = split.reduce((n, w, i) => (w > 0 ? i : n), 0);      // 小数の誤差で余っても、幅のある最後の区画に収める
+    let k = Math.min(Math.max(x, 0), 1) * 1000, i = 0;
+    while (i < last && k >= split[i]) k -= split[i++];
+    return i;
+  }
+  /** 演出ごとの、出る割合 w（合計1）と、その演出での分岐の割合 split（合計1000・小数のまま）。split は全体の割合 */
+  function showTable(split) {
+    return Object.keys(CONFIG.shows).map((k) => {
+      const { a, b } = CONFIG.shows[k], part = split.map((p, i) => (p / 1000) * ((i ? b : a) / 100)), w = sum(part);
+      return { k, w, split: part.map((x) => (w > 0 ? (x / w) * 1000 : 0)) };
+    });
+  }
+  function drawShow(split) {
+    const t = showTable(split).filter((x) => x.w > 0);
+    let x = (u32() + 0.5) / 4294967296, i = 0;
+    while (i < t.length - 1 && x >= t[i].w) x -= t[i++].w;
+    return { show: t[i].k, split: t[i].split };
+  }
+  /** 今の「確変?!」の演出と割合。plain は期待度を表さないパネル（設定が「パネルのみ」・演出を選ぶ前の保存データ） */
+  const showOf = (g) => (g.pending && g.pending.show ? { show: g.pending.show, split: g.pending.split, plain: !!g.pending.plain } : { show: 'panel', split: g.split, plain: true });
+  /** 帯の上の、どこも等しく出る位置（自動で止めるとき用） */
+  const randomSpot = () => (randomInt(1000000) + 0.5) / 1000000;
+  /** 抽選が「確変?!」に止まり、針を止めるのを待っているか。必ず同じ結果になる割合なら待たない */
+  const waitsTap = (g) => !!g.pending && tableOf(g).cells[g.pending.index] === 'kakuhen' && Math.max(...g.split) < 1000;
+
+  /** 続行する確率。「確変?!」は、確変になる分だけを数える */
+  function continueRate(game, key) {
+    const t = tableOf(game, key);
+    return sum(t.w.map((w, i) => (t.cells[i] === 'kakuhen' ? (w * game.split[0]) / 1000 : continues(t.cells[i]) ? w : 0))) / sum(t.w);
+  }
+
+  function drawIndex(w) {
+    let x = randomInt(sum(w)), i = 0;
+    while (x >= w[i]) x -= w[i++];
+    return i;
+  }
+
+  /* ---------------- 角度 ----------------
+   * 回転 0 のとき、マス 0 の中心が真上。以降は時計回りに並ぶ。
+   * 盤面を時計回りに R 度回すと、針（真上）は盤面上の -R 度を指す。
+   * w はマスの幅の配列。数値を渡すと、その数の等幅マスとして扱う。 */
+  const mod = (a, n) => ((a % n) + n) % n;
+
+  /** マスの中心角と幅（度） */
+  function cellGeo(index, w) {
+    const ws = widths(w), k = 360 / sum(ws);
+    const start = (sum(ws.slice(0, index)) - ws[0] / 2) * k;
+    return { center: start + (ws[index] * k) / 2, width: ws[index] * k };
+  }
+
+  function stopAngle(index, offset, w) {
+    const g = cellGeo(index, w);
+    return mod(-(g.center + offset * g.width), 360);
+  }
+
+  /** 針の位置。gap は、次に針を通過する境界までの角度 */
+  function pointerAt(rotation, w) {
+    const ws = widths(w), k = 360 / sum(ws);
+    let a = mod(-rotation + (ws[0] * k) / 2, 360), i = 0;
+    while (i < ws.length - 1 && a >= ws[i] * k) a -= ws[i++] * k;
+    return { index: i, gap: a, width: ws[i] * k };
+  }
+  const indexAt = (rotation, w) => pointerAt(rotation, w).index;
+
+  /** start から時計回りに turns 周以上回って、指定マスで止まる角度 */
+  function spinEnd(start, index, offset, w, turns) {
+    return start + turns * 360 + mod(stopAngle(index, offset, w) - start, 360);
+  }
+
+  /** 回転の進み具合 0〜1。急加速 → 自然な減速 → 最後の1秒は強い減速で粘る */
+  function spinEase(t, T) {
+    const ramp = 0.2, tail = 1, v1 = 0.24;
+    const mid = T - ramp - tail;
+    const dMid = (x) => x - ((1 - v1) * x * x) / (2 * mid);
+    const dTail = (s) => (v1 * (1 - Math.pow(1 - s, 3))) / 3;
+    const total = ramp / 2 + dMid(mid) + dTail(1);
+    if (t <= 0) return 0;
+    if (t >= T) return 1;
+    if (t < ramp) return (t * t) / (2 * ramp) / total;
+    if (t < T - tail) return (ramp / 2 + dMid(t - ramp)) / total;
+    return (ramp / 2 + dMid(mid) + dTail(t - (T - tail))) / total;
+  }
+
+  /* ---------------- ゲーム ---------------- */
+  function newGame(settings, rotation) {
+    const table = makeTable(settings);
+    return {
+      id: newId(),
+      table,            // 盤面ごとのマスの並びと幅。ゲームの途中で設定が変わっても影響しない
+      split: splitOf(settings),      //「確変?!」の分岐の割合 [確変, 逆払い, ×0]
+      base: settings.base, limit: settings.limit, kakuhen: settings.kakuhen,
+      mult: 1, chain: 0, mode: 'normal', left: 0,
+      hadKakuhen: false, hadSuper: false,
+      rotation: offBorder(rotation || 0, table[settings.kakuhen ? 'normal' : 'noKakuhen'].w),
+      pending: null,    // 回転前に保存する抽選結果 { id, index, offset }。「確変?!」なら演出 { show, split, plain } も入る
+      finished: null,   // { result: 'stop'|'reverse'|'zero'|'complete', delta, via }。via は「確変?!」から分岐した印
+    };
+  }
+
+  /** 新しい配分に変わったとき、針が境界線上に来ないようにずらす */
+  function offBorder(rotation, w) {
+    const p = pointerAt(rotation, w), m = 0.5 - CONFIG.stopMargin;
+    const off = p.gap / p.width - 0.5;
+    return Math.abs(off) <= m ? rotation : stopAngle(p.index, Math.sign(off) * m, w);
+  }
+
+  const inProgress = (g) => !g.finished && (g.chain > 0 || !!g.pending || g.mode !== 'normal');
+
+  /** 続行したあとのモード。平均の計算（chainStats）でも同じものを使う */
+  function nextMode(mode, left, k) {
+    const wasKakuhen = mode === 'kakuhen', rest = wasKakuhen ? left - 1 : left;
+    if (k === 'super') return { mode: 'super', left: 0 };
+    if (k === 'kakuhen' && mode !== 'super') return { mode: 'kakuhen', left: CONFIG.kakuhenSpins };
+    if (wasKakuhen && rest <= 0) return { mode: 'normal', left: 0, ended: true };
+    return { mode, left: rest };
+  }
+
+  /**
+   * 止まったマスを適用する（純粋関数）。
+   * effects には再生する演出を、優先順位を解決した順番で入れる。
+   * branch は「確変?!」に止まったときの分岐先（BRANCHES の番号）。cell には分岐したあとの項目が入る。
+   */
+  function applyCell(game, index, branch) {
+    const key = wheelKey(game), land = tableOf(game).cells[index], split = land === 'kakuhen' && branch > 0;
+    const cell = split ? BRANCHES[branch] : land;
+    const g = Object.assign({}, game);
+    const out = { cell, index, key, before: game, after: g, effects: [], kakuhenEnded: false };
+
+    if (!continues(cell)) {
+      g.finished = { result: cell, delta: cell === 'zero' ? 0 : (cell === 'stop' ? 1 : -1) * g.base * g.mult };
+      if (split) g.finished.via = true;
+      out.effects.push(cell);
+      return out;
+    }
+
+    g.mult *= multOf(cell);
+    g.chain += 1;
+    if (cell === 'kakuhen') g.hadKakuhen = true;
+    if (cell === 'super') g.hadSuper = true;
+
+    // 上限到達はすべてに優先。終わるのでモードは移行しない
+    if (g.chain >= g.limit) {
+      g.finished = { result: 'complete', delta: g.base * g.mult };
+      out.effects.push('complete');
+      return out;
+    }
+
+    const next = nextMode(g.mode, g.left, cell);
+    g.mode = next.mode;
+    g.left = next.left;
+    if (cell === 'super') out.effects.push('superEntry');
+    else if (cell === 'kakuhen') out.effects.push('kakuhenEntry');
+    else {
+      out.effects.push(g.chain === 1 ? 'chainEntry' : 'chain');
+      if (next.ended) { out.kakuhenEnded = true; out.effects.push('kakuhenEnd'); }
+    }
+    if (g.mode === 'kakuhen' && g.left === 1) out.effects.push('last');
+    return out;
+  }
+
+  /** 連チャン数 → 演出テーマ */
+  function themeOf(chain) {
+    if (chain >= 7) return 'kiwami';
+    if (chain >= 5) return 'thunder';
+    if (chain >= 3) return 'fire';
+    if (chain >= 2) return 'gold';
+    return chain === 1 ? 'start' : 'none';
+  }
+
+  /** 全分岐を applyCell でたどった平均獲得額（基準ポイント比）。chainStats の検算用 */
+  function expectedValue(settings) {
+    const memo = new Map();
+    const walk = (g) => {       // その時点の倍率に対する比
+      if (g.finished) return g.finished.delta / g.mult;
+      const k = [g.chain, g.mode, g.left].join();
+      if (!memo.has(k)) {
+        const w = tableOf(g).w;
+        const { cells } = tableOf(g), worth = (i, b) => { const a = applyCell(g, i, b).after; return (walk(a) * a.mult) / g.mult; };
+        memo.set(k, w.reduce((s, x, i) => s + x * (cells[i] === 'kakuhen' ? sum(g.split.map((q, n) => (q ? (q / 1000) * worth(i, n) : 0))) : worth(i)), 0) / sum(w));
+      }
+      return memo.get(k);
+    };
+    return walk(newGame(Object.assign({}, CONFIG.defaults, settings, { base: 1 })));
+  }
+
+  /* ---------------- 平均点数と分散の調整 ----------------
+   * 固定した項目の出現率は動かさず、残りの項目だけを元の出現率 p0 から
+   *   p ∝ p0 · exp(a·r + b·(r - 0.5)²)
+   * の形で動かす。r はその項目の「うれしさ」（逆払い -1 … STOP 1、×2 は 2）。
+   * b を上げると、たいてい逆払いと高倍率が増えて差が広がる。a は指定された平均になるように求める。
+   * 分散度 50・平均の指定なし（a = b = 0）なら p0 のまま。分散度と b の対応は、固定や項目によって
+   * 向きが変わることがあるので、実際の標準偏差を調べて「上げるほど必ず広がる」ように決める（reach）。 */
+  const keysFor = (kakuhen) => (kakuhen ? ['normal', 'kakuhen', 'super'] : ['noKakuhen']);
+  const IC = CONFIG.item, TC = CONFIG.tuning;
+  const standard = (key) => Object.keys(CONFIG.wheels[key]).map((k) => ({ k, p: Math.round(CONFIG.wheels[key][k] * 10) }));
+  const itemsOf = (s, key) => (s.items && s.items[key]) || standard(key);
+  const pinsOf = (s, key) => (s.pins && s.pins[key]) || [];
+  const canUse = (key, k) => CONFIG.addable[key].includes(k) || (/^x\d$/.test(k) && Number(k[1]) >= IC.multMin && Number(k[1]) <= IC.multMax);
+  const joy = (k) => ({ stop: 1, zero: 0, reverse: -1, kakuhen: 2.5, super: 3 }[k] !== undefined
+    ? { stop: 1, zero: 0, reverse: -1, kakuhen: 2.5, super: 3 }[k] : 1 + Math.log2(multOf(k)));
+
+  /** 盤面 key の各項目の出現率（合計1） */
+  function chances(s, key, a, b) {
+    const items = itemsOf(s, key), pins = pinsOf(s, key), least = IC.least / 1000;
+    const free = items.filter((x) => !pins.some((y) => y.k === x.k)), room = 1 - sum(pins.map((x) => x.p)) / 1000;
+    let low = free.map((x) => Math.min(x.p / 1000, Math.max(least, Math.min(TC.floor, x.p / 2000))));
+    if (sum(low) * 1.2 > room) low = free.map(() => least);
+    const e = free.map((x, i) => Math.log(Math.max(1e-6, x.p / 1000 - low[i])) + a * joy(x.k) + b * (joy(x.k) - 0.5) * (joy(x.k) - 0.5));
+    const top = Math.max(...e), q = e.map((v) => Math.exp(v - top)), z = sum(q), spare = Math.max(0, room - sum(low));
+    const at = new Map(free.map((x, i) => [x.k, low[i] + (spare * q[i]) / z]));
+    return items.map((x) => { const y = pins.find((c) => c.k === x.k); return { k: x.k, p: y ? y.p / 1000 : at.get(x.k), pinned: !!y }; });
+  }
+
+  /** 1ゲームの成績（基準ポイント比）を、抽選せずに厳密に計算する。odds は {盤面: [{k, p}]}、split は「確変?!」の分岐の割合 */
+  function chainStats(odds, limit, kakuhen, split) {
+    const memo = new Map();
+    // rest: あと何回続けば上限か。倍率1から始めたときの 平均・二乗平均・プラス率・COMPLETE率・確変に入る率
+    const walk = (rest, mode, left) => {
+      const id = rest * 100 + left * 10 + 'nks'.indexOf(mode[0]);
+      if (memo.has(id)) return memo.get(id);
+      const r = { avg: 0, sq: 0, plus: 0, complete: 0, kakuhen: 0 };
+      for (const { k, p: all } of odds[kakuhen ? mode : 'noKakuhen']) {
+        const n = multOf(k), p = k === 'kakuhen' ? (all * split[0]) / 1000 : all;
+        if (k === 'kakuhen') { const lose = (all * split[1]) / 1000; r.avg -= lose; r.sq += lose; }
+        if (!n) {
+          if (k === 'stop') { r.avg += p; r.sq += p; r.plus += p; } else if (k === 'reverse') { r.avg -= p; r.sq += p; }
+          continue;
+        }
+        const m = nextMode(mode, left, k), g = rest > 1 ? walk(rest - 1, m.mode, m.left) : { avg: 1, sq: 1, plus: 1, complete: 1, kakuhen: 0 };
+        r.avg += p * n * g.avg; r.sq += p * n * n * g.sq; r.plus += p * g.plus; r.complete += p * g.complete;
+        r.kakuhen += p * (k === 'kakuhen' ? 1 : g.kakuhen);
+      }
+      memo.set(id, r);
+      return r;
+    };
+    const r = walk(limit, 'normal', 0);
+    return { avg: r.avg, sd: Math.sqrt(Math.max(0, r.sq - r.avg * r.avg)), plus: r.plus, complete: r.complete, kakuhen: r.kakuhen };
+  }
+
+  const cache = new Map();
+  function cached(key, fn) {
+    if (!cache.has(key)) { if (cache.size > 300) cache.clear(); cache.set(key, fn()); }
+    return cache.get(key);
+  }
+  const oddsAt = (s, a, b) => { const o = {}; for (const key of keysFor(s.kakuhen)) o[key] = chances(s, key, a, b); return o; };
+  const statsAt = (s, a, b) => chainStats(oddsAt(s, a, b), s.limit, s.kakuhen, splitOf(s));
+  const avgAt = (s, a, b) => statsAt(s, a, b).avg;
+  const tuneKey = (s) => JSON.stringify([s.items, s.pins, s.limit, s.kakuhen, splitOf(s)]);
+
+  /** a を動かしたときの平均の一覧 [a, 平均]。項目の編集次第では単調にならないので、全体を調べる */
+  function sweep(s, b) {
+    return cached(`sweep${b}${tuneKey(s)}`, () => Array.from({ length: 25 }, (_, i) => { const a = TC.tilt * (i / 12 - 1); return [a, avgAt(s, a, b)]; }));
+  }
+  /** 今の上限・項目・固定で選べる平均点数の範囲（基準ポイント比） */
+  function avgRange(s) {
+    const v = sweep(s, 0).map((x) => x[1]);
+    return { min: Math.min(...v), max: Math.max(...v) };
+  }
+  /** 平均が t になる a（rough はおおよそでよいときの許容差）。候補が複数あるときは、元の配分に近いもの。なければ null */
+  function tiltFor(s, b, t, rough) {
+    const v = sweep(s, b);
+    let best = null;
+    for (let i = 1; i < v.length; i++) {
+      if ((v[i - 1][1] - t) * (v[i][1] - t) > 0) continue;
+      if (best === null || Math.abs(v[i][0] + v[i - 1][0]) < Math.abs(v[best][0] + v[best - 1][0])) best = i;
+    }
+    if (best === null) return null;
+    let [lo, hi] = [v[best - 1][0], v[best][0]];
+    const up = v[best][1] >= v[best - 1][1];
+    // はさみうち法（イリノイ法）。二分法と同じ答えに、数回の計算でたどり着く
+    let fl = v[best - 1][1] - t, fh = v[best][1] - t, side = 0;
+    for (let i = 0; i < 60 && hi - lo > 1e-12; i++) {
+      const m = fh === fl ? (lo + hi) / 2 : (lo * fh - hi * fl) / (fh - fl), f = avgAt(s, m, b) - t;
+      if (Math.abs(f) < (rough || 1e-12)) return m;
+      if ((f < 0) === up) { lo = m; fl = f; if (side === 1) fh /= 2; side = 1; } else { hi = m; fh = f; if (side === -1) fl /= 2; side = -1; }
+    }
+    return (lo + hi) / 2;
+  }
+  const target = (s) => (Number.isFinite(s.avg) ? s.avg : avgAt(s, 0, 0));
+
+  /** 平均を保ったまま、b = 0 からばらつきが増え続ける（減り続ける）方向と、その終点 */
+  function reach(s) {
+    const t = target(s);
+    return cached(`reach${t}${tuneKey(s)}`, () => {
+      const sdAt = (b) => { const a = tiltFor(s, b, t, 1e-6 * (1 + Math.abs(t))); return a === null ? null : statsAt(s, a, b).sd; };
+      const now = sdAt(0), end = { up: 0, down: 0, sdUp: now, sdDown: now };
+      if (now === null) return end;
+      for (const dir of [1, -1]) {
+        let sign = 0, last = now;
+        for (let i = 1; i <= 8; i++) {
+          const b = (dir * i * TC.swing) / 8, sd = sdAt(b);
+          if (sd === null || Math.abs(sd - last) < 1e-5 * last) break;
+          if (sign && Math.sign(sd - last) !== sign) break;
+          sign = Math.sign(sd - last); last = sd;
+          if (sd > end.sdUp) { end.up = b; end.sdUp = sd; }
+          if (sd < end.sdDown) { end.down = b; end.sdDown = sd; }
+        }
+      }
+      return end;
+    });
+  }
+  /** 設定に合う a と b */
+  function solve(s) {
+    const k = (s.spread - 50) / 50, b = k ? Math.abs(k) * reach(s)[k > 0 ? 'up' : 'down'] : 0;
+    if (!b && !Number.isFinite(s.avg)) return { a: 0, b: 0 };
+    const t = target(s), a = tiltFor(s, b, t);
+    if (a !== null) return { a, b };
+    return { a: sweep(s, b).reduce((x, y) => (Math.abs(y[1] - t) < Math.abs(x[1] - t) ? y : x))[0], b };
+  }
+  /** b に当たる分散度 */
+  function spreadFor(s, b) {
+    const r = reach(s), k = b * r.up > 0 ? Math.min(1, b / r.up) : b * r.down > 0 ? -Math.min(1, b / r.down) : 0;
+    return Math.round((50 + 50 * k) * 100) / 100;
+  }
+
+  /** 項目と出現率を、マスの並びと幅にする。出やすい項目は約12.5%ごとに分けて散らす */
+  function makeCells(key, odds) {
+    const units = odds.map((x) => Math.round(x.p * FULL));
+    let big = 0;                 // 丸めの端数は、固定していない一番大きい項目へ
+    odds.forEach((x, i) => { if (odds[big].pinned !== x.pinned ? odds[big].pinned : units[i] > units[big]) big = i; });
+    units[big] += FULL - sum(units);
+    const count = units.map((u) => Math.max(1, Math.round((u / FULL) * 8))), n = sum(count), std = CONFIG.layout[key];
+    let order = std.length === n && odds.every((x, i) => std.filter((k) => k === x.k).length === count[i]) ? std.map((k) => odds.findIndex((x) => x.k === k)) : null;
+    if (!order) {
+      const left = count.slice(), credit = count.map(() => 0);
+      order = [];
+      while (order.length < n) {
+        const last = order[order.length - 1], end = order.length === n - 1 ? order[0] : -1;
+        count.forEach((c, i) => { credit[i] += c / n; });
+        const can = left.map((_, i) => i).filter((i) => left[i]);
+        const ok = can.filter((i) => i !== last && i !== end), pool = ok.length ? ok : can;
+        const i = pool.reduce((x, y) => (credit[y] > credit[x] + 1e-9 ? y : x));
+        credit[i]--; left[i]--; order.push(i);
+      }
+    }
+    const used = count.map(() => 0);
+    const w = order.map((i) => {
+      const part = Math.floor(units[i] / count[i]);
+      return ++used[i] === count[i] ? units[i] - part * (count[i] - 1) : part;
+    });
+    return { cells: order.map((i) => odds[i].k), w };
+  }
+
+  /** 設定から、使う盤面をすべて作る */
+  function makeTable(s) {
+    return cached(`table${s.avg}/${s.spread}${tuneKey(s)}`, () => {
+      const x = solve(s), odds = oddsAt(s, x.a, x.b), t = {};
+      for (const key in odds) t[key] = makeCells(key, odds[key]);
+      return t;
+    });
+  }
+
+  /** 設定画面に出す成績と配分。spreadWorks は、分散度を動かすと結果が変わるか */
+  function analyze(s) {
+    return cached(`stats${s.avg}/${s.spread}${tuneKey(s)}`, () => {
+      const x = solve(s), odds = oddsAt(s, x.a, x.b), r = reach(s);
+      return Object.assign({ odds, spreadWorks: r.sdUp - r.sdDown > 1e-3 * (r.sdUp + 0.01) }, chainStats(odds, s.limit, s.kakuhen, splitOf(s)));
+    });
+  }
+
+  /** 平均を範囲内に収め、元の配分と同じなら null（指定なし）に戻す */
+  function normalizeTuning(s) {
+    if (s.avg === null) return s;
+    const r = avgRange(s);
+    s.avg = Math.min(r.max, Math.max(r.min, s.avg));
+    if (s.spread === 50 && Math.abs(s.avg - avgAt(s, 0, 0)) < 1e-4) s.avg = null;
+    return s;
+  }
+  const clampSpread = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : null);
+
+  /* ---------------- 項目の編集（両方のルーレットで共通） ---------------- */
+  /** 整数 p の比を保って合計 total にする。どれも least 以上 */
+  function distribute(p, total, least) {
+    const extra = p.map((x) => Math.max(0, x - least)), z = sum(extra), room = total - least * p.length;
+    const want = extra.map((e) => (z > 0 ? (room * e) / z : room / p.length)), got = want.map((x) => Math.floor(x + 1e-9));
+    const order = want.map((_, i) => i).sort((x, y) => (want[y] - got[y]) - (want[x] - got[x]));   // 端数は大きい順に配る
+    for (let i = 0, rest = room - sum(got); i < rest; i++) got[order[i]]++;
+    return got.map((x) => x + least);
+  }
+  /** 固定だけで合計100%を超える（残りの項目の分がない）ときは、古い固定から外す */
+  function trimPins(ids, pins, least) {
+    let r = pins.filter((x) => ids.includes(x.k));
+    for (;;) {
+      const free = ids.length - r.length, need = 1000 - sum(r.map((x) => x.p));
+      if (free ? need >= least * free : need === 0) return r;
+      r = r.slice(1);
+    }
+  }
+  /** 今の出現率 p（0〜1）のまま固定するときの値。最後の1つなら、残り全部 */
+  function pinValue(ids, pins, k, p, least) {
+    const others = pins.filter((x) => x.k !== k);
+    return others.length === ids.length - 1 ? 1000 - sum(others.map((x) => x.p)) : Math.max(least, Math.round(p * 1000));
+  }
+
+  const ORDER = ['stop', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7', 'x8', 'x9', 'kakuhen', 'super', 'reverse', 'zero'];
+
+  /** 連チャンルーレットの盤面 key の項目を1つ編集する。できないときは save を変えず error を返す。
+   *  {type:'add',k} {type:'remove',k} {type:'mult',k,to} … 項目の追加・削除・倍率の変更（平均点数を指定していれば保つ）
+   *  {type:'chance',k,percent} … 出現率を決めて固定。percent が null なら固定を外す
+   *  {type:'pin',k,on} … 今の出現率のまま固定／固定を外す */
+  function editChain(save, key, op) {
+    const fail = (error) => ({ save, error });
+    if (inProgress(save.game)) return fail('locked');
+    const s = Object.assign({}, save.settings), n = itemsOf(s, key).length;
+    let items = itemsOf(s, key).map((x) => Object.assign({}, x)), pins = pinsOf(s, key);
+    const at = items.findIndex((x) => x.k === op.k), now = solve(s);
+    if (op.type === 'add') {
+      if (!canUse(key, op.k)) return fail('range');
+      if (at >= 0) return fail('duplicate');
+      if (n >= IC.max) return fail('full');
+      const p = distribute(items.map((x) => x.p), 1000 - IC.added, IC.least);
+      items = items.map((x, i) => ({ k: x.k, p: p[i] })).concat({ k: op.k, p: IC.added });
+    } else if (at < 0) return fail('missing');
+    else if (op.type === 'remove') {
+      if (n <= 2) return fail('few');
+      items.splice(at, 1);
+      const p = distribute(items.map((x) => x.p), 1000, IC.least);
+      items = items.map((x, i) => ({ k: x.k, p: p[i] }));
+    } else if (op.type === 'mult') {
+      const k = `x${op.to}`;
+      if (!Number.isInteger(op.to) || !canUse(key, k) || !/^x/.test(op.k)) return fail('mult');
+      if (k !== op.k && items.some((x) => x.k === k)) return fail('duplicate');
+      items[at].k = k;
+      pins = pins.map((x) => (x.k === op.k ? { k, p: x.p } : x));
+    } else {
+      const ids = items.map((x) => x.k), rest = pins.filter((x) => x.k !== op.k);
+      let p = null;
+      if (op.type === 'pin') p = op.on ? pinValue(ids, pins, op.k, chances(s, key, now.a, now.b)[at].p, IC.least) : null;
+      else if (op.percent !== null) {
+        p = Math.round(op.percent * 10);
+        if (!(p >= IC.least && p <= 1000 - IC.least * (n - 1))) return fail('chance');
+      }
+      pins = p === null ? rest : rest.concat({ k: op.k, p });
+    }
+    items.sort((a, b) => ORDER.indexOf(a.k) - ORDER.indexOf(b.k));
+    if (['add', 'remove', 'mult'].includes(op.type)) s.items = Object.assign({}, s.items, { [key]: items });
+    s.pins = Object.assign({}, s.pins, { [key]: trimPins(items.map((x) => x.k), pins, IC.least) });
+    if (!s.pins[key].length) delete s.pins[key];
+    // 出現率を打ち込んだときは、ほかの項目の比を保ち、平均点数のほうを合わせる
+    if (op.type === 'chance' && s.avg !== null) s.avg = avgAt(s, now.a, now.b);
+    normalizeTuning(s);
+    if (now.b && (op.type === 'chance' || op.type === 'pin')) s.spread = spreadFor(s, now.b);
+    return { save: withSettings(save, s), error: null };
+  }
+
+  /**「確変?!」が k（'reverse' か 'zero'）に分岐する割合を変える。残りが確変になる。平均点数を指定していれば保つ */
+  function editSplit(save, k, percent) {
+    const p = Math.round(percent * 10), other = save.settings.split[k === 'reverse' ? 'zero' : 'reverse'];
+    if (inProgress(save.game)) return { save, error: 'locked' };
+    if (!(p >= 0 && p + other <= 1000 - CONFIG.splitMin)) return { save, error: 'split' };
+    return { save: withSettings(save, normalizeTuning(Object.assign({}, save.settings, { split: Object.assign({}, save.settings.split, { [k]: p }) }))), error: null };
+  }
+
+  /** 確変中の盤面に「確変?!」があった頃の項目：その出現率を、分岐の割合で ×2・逆払い・×0 に振り分ける */
+  function foldKakuhen(items, split) {
+    const old = Array.isArray(items) && items.find((x) => x && x.k === 'kakuhen');
+    if (!old || !Number.isInteger(old.p)) return items;
+    const r = items.filter((x) => x && x !== old).map((x) => ({ k: x.k, p: x.p })), find = (k) => r.find((x) => x.k === k);
+    let left = old.p;
+    ['reverse', 'zero'].forEach((k, i) => { const x = find(k), n = Math.round((old.p * split[i + 1]) / 1000); if (x) { x.p += n; left -= n; } });
+    if (find('x2')) find('x2').p += left; else r.push({ k: 'x2', p: left });
+    return r;
+  }
+
+  /** 保存データから、使える項目と固定だけを取り出す */
+  function sanitizeItems(raw, s) {
+    const list = (v, key) => Array.isArray(v) && v.length <= IC.max && v.every((x) => x && canUse(key, x.k) && Number.isInteger(x.p) && x.p >= IC.least)
+      && new Set(v.map((x) => x.k)).size === v.length;
+    const copy = (v) => v.map((x) => ({ k: x.k, p: x.p }));
+    for (const key of Object.keys(CONFIG.wheels)) {
+      let v = raw.items && raw.items[key], p = raw.pins && raw.pins[key];
+      if (key === 'kakuhen') { v = foldKakuhen(v, splitOf(s)); if (Array.isArray(p)) p = p.filter((x) => x && x.k !== 'kakuhen'); }
+      if (list(v, key) && v.length >= 2 && sum(v.map((x) => x.p)) === 1000) s.items = Object.assign({}, s.items, { [key]: copy(v) });
+      if (list(p, key) && p.length) s.pins = Object.assign({}, s.pins, { [key]: trimPins(itemsOf(s, key).map((x) => x.k), copy(p), IC.least) });
+    }
+  }
+
+  /* ---------------- レート決定ルーレット ----------------
+   * 連チャンルーレットとは独立した別のルーレット。設定・結果・履歴は互いに影響しない。
+   * 最低額・最高額・平均値・分散度（0〜100）から、金額の並びと確率を作る。
+   * 確率は p ∝ exp(a·x + b·(x-平均)²) の形で、平均が合う a と、ばらつきが合う b を求める。
+   * 分散度 0 は平均の近くに集中、100 は最低額と最高額の両端に集中。 */
+  const RC = CONFIG.rate;
+
+  /** 1・2・5 × 10^k のうち x 以下で最大のもの（1以上） */
+  function nice(x) {
+    if (x < 1) return 1;
+    const p = Math.pow(10, Math.floor(Math.log10(x)));
+    return p * (x / p >= 5 ? 5 : x / p >= 2 ? 2 : 1);
+  }
+
+  /** 金額の並び。平均値のあたりが真ん中に来るように間隔を取り、切りのよい数へ丸める */
+  function rateValues(min, max, mean) {
+    const n = Math.min(RC.steps, max - min + 1), d = max - min;
+    const curve = Math.min(3, Math.max(1 / 3, Math.log((mean - min) / d) / Math.log(0.5)));
+    const at = (i) => min + d * Math.pow(i / (n - 1), curve);
+    const out = [min];
+    for (let i = 1; i < n - 1; i++) {
+      const st = nice(Math.min(at(i + 1) - at(i), at(i) - at(i - 1)) / 2);
+      const v = Math.round(at(i) / st) * st;
+      if (v > out[out.length - 1] && v < max) out.push(v);
+    }
+    out.push(max);
+    return out;
+  }
+
+  /** 自動計算で1種類に確保する最小確率。種類が多いときは少し下げる */
+  const rateFloor = (n) => Math.min(RC.minCell, 0.2 / n);
+
+  /** 固定した金額と、動かせる金額の割り当て */
+  function ratePlan(values, pins) {
+    const fixed = values.map((v) => { const x = pins.find((y) => y.k === v); return x ? x.p / 1000 : null; });
+    const free = values.map((_, i) => i).filter((i) => fixed[i] === null), room = 1 - sum(fixed.map((p) => p || 0)), least = RC.least / 1000;
+    const low = Math.min(rateFloor(values.length), Math.max(least, (0.5 * room) / Math.max(1, free.length)));
+    return { fixed, free, low, spare: Math.max(0, room - low * free.length), held: sum(values.map((v, i) => v * (fixed[i] === null ? low : fixed[i]))) };
+  }
+
+  /** 平均 mu・曲がり b のときの確率。固定した金額はそのまま、残りの各金額に最小確率を確保する */
+  function rateProbs(x, mu, b, plan) {
+    if (!plan.free.length) return plan.fixed.slice();
+    const at = (a) => {
+      const e = plan.free.map((i) => a * x[i] + b * (x[i] - mu) * (x[i] - mu)), top = Math.max(...e);
+      const q = e.map((v) => Math.exp(v - top)), z = sum(q), out = plan.fixed.slice();
+      plan.free.forEach((i, k) => { out[i] = plan.low + (plan.spare * q[k]) / z; });
+      return out;
+    };
+    let lo = -1e6, hi = 1e6;
+    for (let i = 0; i < 70; i++) {
+      const m = (lo + hi) / 2;
+      if (at(m).reduce((s, p, j) => s + p * x[j], 0) < mu) lo = m; else hi = m;
+    }
+    return at((lo + hi) / 2);
+  }
+  const moments = (v, p) => {
+    const mean = v.reduce((s, a, i) => s + a * p[i], 0);
+    return { mean, sd: Math.sqrt(v.reduce((s, a, i) => s + (a - mean) * (a - mean) * p[i], 0)) };
+  };
+
+  function rateMeanOk(min, max, mean) {
+    if (!(mean > min && mean < max)) return false;
+    const v = rateValues(min, max, mean), f = rateFloor(v.length), base = f * sum(v), free = 1 - v.length * f;
+    return mean >= base + free * min && mean <= base + free * max;
+  }
+  /** 選べる平均値の範囲（整数） */
+  function rateMeanRange(s) {
+    const { min, max, values, pins } = s;
+    return cached(['rmean', min, max, values, JSON.stringify(pins)].join(), () => {
+      if (values) {
+        const plan = ratePlan(values, pins), v = plan.free.map((i) => values[i]);
+        if (v.length < 2) { const m = plan.held + (v.length ? plan.spare * v[0] : 0); return { min: m, max: m }; }
+        const gap = 0.01 * plan.spare * (v[v.length - 1] - v[0]);     // 端ちょうどは分散度が効かないので、少し内側まで
+        const lo = plan.held + plan.spare * v[0] + gap, hi = plan.held + plan.spare * v[v.length - 1] - gap;
+        return hi - lo < 2 ? { min: lo, max: hi } : { min: Math.ceil(lo), max: Math.floor(hi) };
+      }
+      const N = 400, ok = (i) => rateMeanOk(min, max, min + ((max - min) * i) / N);
+      let a = N / 2, b = N / 2;
+      while (a > 1 && ok(a - 1)) a--;
+      while (b < N - 1 && ok(b + 1)) b++;
+      const lo = min + ((max - min) * a) / N, hi = min + ((max - min) * b) / N;
+      return hi - lo < 2 ? { min: lo, max: hi } : { min: Math.ceil(lo), max: Math.floor(hi) };
+    });
+  }
+
+  const rateKey = (s) => [s.min, s.max, s.mean, s.values, JSON.stringify(s.pins)].join('/');
+  /** 今の平均値と固定のもとで、曲がり b にしたときの確率と、選べるばらつきの範囲 */
+  function rateShape(s) {
+    return cached('shape' + rateKey(s), () => {
+      const values = s.values || rateValues(s.min, s.max, s.mean), d = s.max - s.min, plan = ratePlan(values, s.pins);
+      const x = values.map((v) => (v - s.min) / d), mu = (s.mean - s.min) / d;
+      const probs = (b) => rateProbs(x, mu, b, plan), sdAt = (b) => moments(x, probs(b)).sd;
+      return { values, d, probs, sdAt, lo: sdAt(-400), hi: sdAt(400) };
+    });
+  }
+  /** 設定から盤面を作る。slices は values の番号の並び、w はその幅（合計 FULL） */
+  function rateTable(s) {
+    return cached(['rate', s.spread, rateKey(s)].join('/'), () => {
+      const g = rateShape(s), { values } = g, want = g.lo + ((g.hi - g.lo) * s.spread) / 100;
+      let a = -400, b = 400;
+      for (let i = 0; i < 40; i++) { const m = (a + b) / 2; if (g.sdAt(m) < want) a = m; else b = m; }
+      const units = g.probs((a + b) / 2).map((p) => Math.round(p * FULL));
+      const loose = values.map((_, i) => i).filter((i) => !s.pins.some((x) => x.k === values[i])), pool = loose.length ? loose : [0];
+      units[pool.reduce((x, y) => (units[y] > units[x] ? y : x))] += FULL - sum(units);
+      const { slices, w } = arrange(units);
+      return Object.assign({ values, slices, w, units, spreadWorks: g.hi - g.lo > 1e-4 }, moments(values, units.map((u) => u / FULL)));
+    });
+  }
+
+  /** 出やすい金額は複数のマスに分け、同じ金額が隣り合わないように並べる */
+  function arrange(units) {
+    const left = units.map((u) => 1 + RC.split.filter((t) => u / FULL >= t).length);
+    // 1種類だけ多すぎると必ず隣り合うので、ほかの合計までに抑える
+    left.forEach((n, i) => { left[i] = Math.min(n, sum(left) - n); });
+    const count = left.slice(), used = units.map(() => 0);
+    const slices = [];
+    for (let k = sum(left); k > 0; k--) {
+      const last = slices[slices.length - 1];
+      let best = -1, score = -Infinity;
+      left.forEach((n, i) => {
+        if (!n) return;
+        let q = n * 100 + (last === undefined ? 0 : Math.abs(i - last));
+        if (i === last) q -= 1e6;
+        if (k === 1 && i === slices[0]) q -= 1e5;
+        if (q > score) { score = q; best = i; }
+      });
+      left[best]--; slices.push(best);
+    }
+    // 最後と最初が同じなら、間のどこかへ移す
+    const z = slices.length - 1;
+    if (slices[z] === slices[0]) {
+      const v = slices.pop();
+      for (let i = 1; i <= slices.length; i++) {
+        if (slices[i - 1] !== v && slices[i % slices.length] !== v) { slices.splice(i, 0, v); break; }
+      }
+      if (slices.length === z) slices.push(v);
+    }
+    const w = slices.map((i) => {
+      const part = Math.floor(units[i] / count[i]);
+      return ++used[i] === count[i] ? units[i] - part * (count[i] - 1) : part;
+    });
+    return { slices, w };
+  }
+
+  function newRate(settings) {
+    const s = settings || Object.assign({}, RC.defaults), t = rateTable(s);
+    return { settings: s, table: { values: t.values, slices: t.slices, w: t.w }, rotation: 0, pending: null, result: null, history: [] };
+  }
+
+  /** レート設定の変更。回転中は変えられない。最低額と最高額が逆転したら、元の幅を保ってもう一方を動かす */
+  function changeRate(save, patch) {
+    const R = save.rate, old = R.settings, s = Object.assign({}, old);
+    if (R.pending) return save;
+    const int = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(RC.max, Math.max(RC.min, Math.round(v))) : null);
+    const gap = old.max - old.min, lo = int(patch.min), hi = int(patch.max);
+    const auto = () => Object.assign(s, { values: null, pins: [] });
+    if (patch.values === null) auto();
+    if (s.values) {
+      // 手で決めた金額があるときは、端の金額を置きかえ、範囲の外に出た金額を外す
+      let v = s.values, pins = s.pins;
+      const swap = (from, to) => { pins = pins.filter((x) => x.k !== to || x.k === from).map((x) => (x.k === from ? { k: to, p: x.p } : x)); };
+      if (lo !== null) { swap(v[0], lo); v = [lo].concat(v.slice(1).filter((x) => x > lo)); }
+      if (hi !== null) { swap(v[v.length - 1], hi); v = v.slice(0, -1).filter((x) => x < hi).concat(hi); }
+      if (v.length < 2) auto(); else setValues(s, v, pins);
+    }
+    if (!s.values && lo !== null) { s.min = Math.min(lo, RC.max - 1); if (s.min >= s.max) s.max = Math.min(RC.max, s.min + gap); }
+    if (!s.values && hi !== null) { s.max = Math.max(hi, RC.min + 1); if (s.max <= s.min) s.min = Math.max(RC.min, s.max - gap); }
+    if (clampSpread(patch.spread) !== null) s.spread = clampSpread(patch.spread);
+    const r = rateMeanRange(s);
+    if (typeof patch.mean === 'number' && Number.isFinite(patch.mean)) s.mean = patch.mean;
+    else if (!s.values && (s.mean < r.min || s.mean > r.max)) s.mean = Math.round(s.min + ((old.mean - old.min) / gap) * (s.max - s.min));
+    return withRate(save, s);
+  }
+
+  /** 設定 s で盤面を作り直す。平均値は、選べる範囲に収める */
+  function withRate(save, s) {
+    const r = rateMeanRange(s);
+    s.mean = Math.min(r.max, Math.max(r.min, s.mean));
+    return Object.assign({}, save, { rate: Object.assign(newRate(s), { result: save.rate.result, history: save.rate.history }) });
+  }
+
+  function setValues(s, values, pins) {
+    s.values = values.slice().sort((a, b) => a - b);
+    s.min = s.values[0]; s.max = s.values[s.values.length - 1];
+    s.pins = trimPins(s.values, pins, RC.least);
+  }
+
+  /** 出現率 p（合計1）に近い形になるように、分散度（と、mean が true なら平均値）を決める */
+  function fitRate(s, p, mean) {
+    const m = moments(s.values, p), d = s.max - s.min;
+    if (mean) s.mean = d >= 100 ? Math.round(m.mean) : m.mean;
+    const r = rateMeanRange(s);
+    s.mean = Math.min(r.max, Math.max(r.min, s.mean));
+    const g = rateShape(s);
+    if (g.hi - g.lo > 1e-4) s.spread = Math.round(clampSpread(((m.sd / d - g.lo) / (g.hi - g.lo)) * 100) * 100) / 100;
+  }
+
+  /** 金額の一覧を1つ編集する。できないときは save を変えず error を返す。
+   *  {type:'value',from,to} {type:'add',value} {type:'remove',value} … 金額の変更・追加・削除（平均値と分散度を保つ）
+   *  {type:'chance',value,percent} … 出現率を決めて固定。percent が null なら固定を外す
+   *  {type:'pin',value,on} … 今の出現率のまま固定／固定を外す */
+  function editRate(save, op) {
+    const fail = (error) => ({ save, error });
+    if (save.rate.pending) return fail('locked');
+    const s = Object.assign({}, save.rate.settings), t = rateTable(s), n = t.values.length;
+    const at = t.values.indexOf(op.type === 'value' ? op.from : op.value), p = t.units.map((u) => u / FULL);
+    let v = t.values.slice(), pins = s.pins;
+    if (op.type === 'value' || op.type === 'add') {
+      const x = Math.round(op.type === 'add' ? op.value : op.to);
+      if (!(x >= RC.min && x <= RC.max)) return fail('range');
+      if (op.type === 'value' && at < 0) return fail('missing');
+      if (v.some((y, i) => y === x && (op.type === 'add' || i !== at))) return fail('duplicate');
+      if (op.type === 'add') {
+        if (n >= RC.maxSteps) return fail('full');
+        v.push(x);
+      } else {
+        pins = pins.map((y) => (y.k === v[at] ? { k: x, p: y.p } : y));
+        v[at] = x;
+      }
+      setValues(s, v, pins);
+    } else if (at < 0) return fail('missing');
+    else if (op.type === 'remove') {
+      if (n <= 2) return fail('few');
+      setValues(s, v.filter((_, i) => i !== at), pins);
+    } else {
+      const k = v[at], rest = pins.filter((x) => x.k !== k);
+      let y = null;
+      if (op.type === 'pin') y = op.on ? pinValue(v, pins, k, p[at], RC.least) : null;
+      else if (op.percent !== null) {
+        y = Math.round(op.percent * 10);
+        if (!(y >= RC.least && y <= 1000 - RC.least * (n - 1))) return fail('chance');
+      }
+      setValues(s, v, y === null ? rest : rest.concat({ k, p: y }));
+      // 動かせる金額どうしの比をなるべく保つ
+      const plan = ratePlan(v, s.pins), least = RC.least / 1000, extra = plan.free.map((i) => Math.max(1e-9, p[i] - least)), z = sum(extra);
+      const room = 1 - sum(s.pins.map((x) => x.p)) / 1000 - least * plan.free.length, target = plan.fixed.slice();
+      plan.free.forEach((i, j) => { target[i] = least + (room * extra[j]) / z; });
+      fitRate(s, target, op.type === 'chance' && y !== null);
+    }
+    return { save: withRate(save, s), error: null };
+  }
+
+  function beginRate(save, forcedIndex) {
+    const R = save.rate;
+    if (R.pending || R.result) return save;
+    const forced = Number.isInteger(forcedIndex) && forcedIndex >= 0 && forcedIndex < R.table.w.length;
+    const pending = { id: newId(), index: forced ? forcedIndex : drawIndex(R.table.w), offset: randomOffset() };
+    return Object.assign({}, save, { rate: Object.assign({}, R, { pending }) });
+  }
+
+  function commitRate(save, spinId) {
+    const R = save.rate, p = R.pending;
+    if (!p || p.id !== spinId) return { save, result: null };
+    const t = R.table, k = t.slices[p.index];
+    const chance = sum(t.w.filter((_, i) => t.slices[i] === k)) / FULL;
+    const result = { id: p.id, value: t.values[k], rank: k, of: t.values.length, chance };
+    const rate = Object.assign({}, R, {
+      pending: null, result, rotation: stopAngle(p.index, p.offset, t.w),
+      history: [result].concat(R.history.filter((h) => h.id !== p.id)).slice(0, RC.historySize),
+    });
+    return { save: Object.assign({}, save, { rate }), result };
+  }
+
+  /** 結果を閉じて、もう一度回せる状態に戻す */
+  function clearRate(save) {
+    return Object.assign({}, save, { rate: Object.assign({}, save.rate, { result: null }) });
+  }
+
+  function sanitizeRate(raw) {
+    const base = { rate: newRate(), game: null };
+    if (!raw || typeof raw !== 'object') return base.rate;
+    const s = raw.settings || {};
+    const R = [s.min, s.max, s.mean, s.spread].every(Number.isFinite) && s.max > s.min ? changeRate(base, { min: s.min, max: s.max, mean: s.mean, spread: s.spread }).rate : base.rate;
+    const v = s.values, amount = (x) => Number.isInteger(x) && x >= RC.min && x <= RC.max;
+    if (Array.isArray(v) && v.length >= 2 && v.length <= RC.maxSteps && v.every((x, i) => amount(x) && (!i || x > v[i - 1]))) {
+      const c = Object.assign({}, R.settings), p = s.probs, old = Array.isArray(p) && p.length === v.length && p.every((x) => Number.isInteger(x) && x >= RC.least) && sum(p) === 1000;
+      const pins = !Array.isArray(s.pins) ? [] : old ? s.pins.filter((x) => v.includes(x)).map((k) => ({ k, p: p[v.indexOf(k)] }))     // 旧形式：確率の一覧
+        : s.pins.filter((x) => x && v.includes(x.k) && Number.isInteger(x.p) && x.p >= RC.least).map((x) => ({ k: x.k, p: x.p }));
+      setValues(c, v, pins.filter((x, i) => pins.findIndex((y) => y.k === x.k) === i));
+      if (Number.isFinite(s.mean)) c.mean = s.mean;
+      if (old) fitRate(c, p.map((x) => x / 1000), true);
+      Object.assign(R, withRate(base, c).rate);
+    }
+    const okResult = (h) => h && typeof h.id === 'string' && [h.value, h.rank, h.of, h.chance].every(Number.isFinite);
+    if (Array.isArray(raw.history)) R.history = raw.history.filter(okResult).slice(0, RC.historySize);
+    if (okResult(raw.result)) R.result = raw.result;
+    const t = raw.table, p = raw.pending;
+    if (t && Array.isArray(t.values) && Array.isArray(t.slices) && t.values.every(Number.isFinite)
+      && validWidths(t.w, t.slices.length) && t.slices.every((i) => t.values[i] !== undefined)) {
+      R.table = { values: t.values, slices: t.slices, w: t.w };
+      if (Number.isFinite(raw.rotation)) R.rotation = raw.rotation;
+      if (!R.result && p && typeof p.id === 'string' && Number.isInteger(p.index) && p.index >= 0 && p.index < t.w.length && Math.abs(p.offset) < 0.5) R.pending = p;
+    }
+    return R;
+  }
+
+  /* ---------------- 保存データ ----------------
+   * 設定・履歴・記録・進行中ゲームを1つにまとめ、常に一括で書き込む。
+   * 「結果の確定」と「合計への加算」がずれて保存されることを防ぐため。 */
+  /** games・plus・sum は実績の集計用（集計を始めてからのゲームだけを数える） */
+  const newRecords = () => ({ total: 0, best: 0, games: 0, plus: 0, sum: 0 });
+
+  function newSave() {
+    const settings = Object.assign({}, CONFIG.defaults);
+    return { v: 1, settings, history: [], records: newRecords(), game: newGame(settings), rate: newRate(), view: 'chain' };
+  }
+
+  function clampBase(v) {
+    const n = Math.floor(Number(v));
+    if (!Number.isFinite(n)) return null;
+    return Math.min(CONFIG.base.max, Math.max(CONFIG.base.min, n));
+  }
+
+  /** 抽選し、結果を pending に入れる。「確変?!」なら演出も選ぶ。分岐先は、タップしたときに commitSpin で決まる。すでに抽選済み・終了済みなら何もしない */
+  function beginSpin(save, forcedIndex) {
+    const g = save.game;
+    if (g.pending || g.finished) return save;
+    const w = tableOf(g).w, n = w.length;
+    const forced = Number.isInteger(forcedIndex) && forcedIndex >= 0 && forcedIndex < n;
+    const pending = {
+      id: newId(),
+      index: forced ? forcedIndex : drawIndex(w),
+      offset: randomOffset(),
+    };
+    const game = Object.assign({}, g, { pending });
+    if (waitsTap(game)) Object.assign(pending, save.settings.vary ? drawShow(g.split) : { show: 'panel', split: g.split.slice(), plain: true });
+    return Object.assign({}, save, { game });
+  }
+
+  /** 抽選結果を1度だけ反映する。spinId が一致しなければ何もしない。
+   *  spot は「確変?!」でタップして決まった位置（0〜1）。必要なのに渡されなければ、確定せずに待つ */
+  function commitSpin(save, spinId, spot) {
+    const g = save.game, p = g.pending;
+    if (!p || p.id !== spinId) return { save, outcome: null };
+    const wait = waitsTap(g);
+    if (wait && !Number.isFinite(spot)) return { save, outcome: null };
+    const outcome = applyCell(Object.assign({}, g, { pending: null }), p.index, wait ? branchAt(showOf(g).split, spot) : 0);
+    outcome.after.rotation = stopAngle(p.index, p.offset, tableOf(g).w);
+    const next = Object.assign({}, save, { game: outcome.after });
+    const f = outcome.after.finished;
+    if (f && !save.history.some((h) => h.id === g.id)) {
+      const a = outcome.after;
+      next.history = [{
+        id: a.id, result: f.result, chain: a.chain, mult: a.mult, delta: f.delta,
+        kakuhen: a.hadKakuhen, super: a.hadSuper, via: !!f.via,
+      }].concat(save.history).slice(0, CONFIG.historySize);
+      const R = save.records;
+      next.records = {
+        total: R.total + f.delta,
+        best: Math.max(R.best, a.chain),
+        games: R.games + 1, plus: R.plus + (f.delta > 0 ? 1 : 0), sum: R.sum + f.delta,
+      };
+      if (R.best > 0 && a.chain > R.best) a.finished = Object.assign({}, f, { newBest: true });
+    }
+    return { save: next, outcome };
+  }
+
+  function nextGame(save) {
+    if (!save.game.finished) return save;
+    return Object.assign({}, save, { game: newGame(save.settings, save.game.rotation) });
+  }
+
+  /** 設定を差し替える。ゲームの前なら、新しい盤面でゲームを作り直す */
+  function withSettings(save, settings) {
+    const next = Object.assign({}, save, { settings });
+    if (!inProgress(save.game) && !save.game.finished) next.game = newGame(settings, save.game.rotation);
+    return next;
+  }
+
+  /**
+   * 設定変更。ゲーム途中は、ゲームの内容に関わる項目を無視する。
+   * 分散度だけを変えたときは、今の平均点数を保つ。固定した項目の出現率は変わらない。
+   * items: null で、項目・固定・分岐の割合を標準に戻す。編集は editChain と editSplit で行う。
+   */
+  function changeSettings(save, patch) {
+    const p = Object.assign({}, patch);
+    if (inProgress(save.game)) for (const k of ['base', 'limit', 'kakuhen', 'avg', 'spread', 'items']) delete p[k];
+    delete p.pins;
+    delete p.split;
+    if (p.items === null) { p.pins = {}; p.split = CONFIG.defaults.split; } else delete p.items;
+    if ('base' in p) { p.base = clampBase(p.base); if (p.base === null) delete p.base; }
+    if ('limit' in p && !CONFIG.limits.includes(p.limit)) delete p.limit;
+    if ('spread' in p) { p.spread = clampSpread(p.spread); if (p.spread === null) delete p.spread; }
+    if ('avg' in p && p.avg !== null && !Number.isFinite(p.avg)) delete p.avg;
+    if ('spread' in p && !('avg' in p) && save.settings.avg === null) p.avg = analyze(save.settings).avg;
+    return withSettings(save, normalizeTuning(Object.assign({}, save.settings, p)));
+  }
+
+  function resetRecords(save) {
+    return Object.assign({}, save, { records: newRecords() });
+  }
+
+  /** 壊れた保存データや古い形式でも動くように整える */
+  function sanitize(raw) {
+    const s = newSave();
+    if (!raw || typeof raw !== 'object' || raw.v !== 1) return s;
+    const r = raw.settings || {};
+    for (const k of ['kakuhen', 'vary', 'sound', 'vibrate', 'short', 'auto']) {
+      if (typeof r[k] === 'boolean') s.settings[k] = r[k];
+    }
+    if (CONFIG.limits.includes(r.limit)) s.settings.limit = r.limit;
+    if (typeof r.base === 'number' && clampBase(r.base) !== null) s.settings.base = clampBase(r.base);
+    if (clampSpread(r.spread) !== null) s.settings.spread = clampSpread(r.spread);
+    else if (Number.isFinite(r.rate)) s.settings.spread = clampSpread(r.rate <= 0.125 ? (r.rate - 0.05) / 0.0015 : 50 + (r.rate - 0.125) * 400);   // 旧形式：確変率 5〜25%
+    const q = r.split;
+    if (q && [q.reverse, q.zero].every((x) => Number.isInteger(x) && x >= 0) && q.reverse + q.zero <= 1000 - CONFIG.splitMin) s.settings.split = { reverse: q.reverse, zero: q.zero };
+    sanitizeItems(r, s.settings);
+    if (typeof r.avg === 'number' && Number.isFinite(r.avg)) s.settings.avg = r.avg;
+    normalizeTuning(s.settings);
+    if (Array.isArray(raw.history)) {
+      s.history = raw.history.filter((h) => h && typeof h.id === 'string'
+        && ['stop', 'reverse', 'zero', 'complete'].includes(h.result)
+        && [h.chain, h.mult, h.delta].every(Number.isFinite)).slice(0, CONFIG.historySize);
+    }
+    const rec = raw.records || {};
+    if (Number.isFinite(rec.total)) s.records.total = rec.total;
+    if (Number.isFinite(rec.best)) s.records.best = rec.best;
+    if ([rec.games, rec.plus, rec.sum].every(Number.isFinite) && rec.games >= rec.plus && rec.plus >= 0) {
+      s.records.games = rec.games; s.records.plus = rec.plus; s.records.sum = rec.sum;
+    }
+    s.rate = sanitizeRate(raw.rate);
+    if (raw.view === 'rate') s.view = 'rate';
+    const g = oldGame(raw.game), had = !!(g && g.table && g.table.kakuhen && Array.isArray(g.table.kakuhen.cells) && g.table.kakuhen.cells.includes('kakuhen'));
+    // 確変中の盤面に「確変?!」があった頃のゲーム：途中なら、そのマスを ×2 にして続ける
+    if (had) g.table = Object.assign({}, g.table, { kakuhen: Object.assign({}, g.table.kakuhen, { cells: g.table.kakuhen.cells.map((c) => (c === 'kakuhen' ? 'x2' : c)) }) });
+    s.game = validGame(g) ? g : newGame(s.settings);
+    if (had && !inProgress(s.game) && !s.game.finished) s.game = newGame(s.settings, s.game.rotation);
+    // 分岐を追加する前の形式：途中のゲームは「必ず確変」のまま続け、まだ始めていなければ新しい盤面にする
+    if (!s.game.split) {
+      if (inProgress(s.game) || s.game.finished) s.game = Object.assign({}, s.game, { split: [1000, 0, 0] });
+      else s.game = newGame(s.settings, s.game.rotation);
+    }
+    // 分岐先を回転前に決めていた頃の形式：タップで決めるので使わない
+    const p = s.game.pending;
+    if (p && ('branch' in p || !validShow(p))) s.game = Object.assign({}, s.game, { pending: { id: p.id, index: p.index, offset: p.offset } });
+    return s;
+  }
+
+  /** 演出の記号と割合が正しくそろっているか。どちらかが壊れていれば、演出を選ぶ前の形式として扱う */
+  const validShow = (p) => p.show === undefined || (typeof p.show === 'string' && Object.keys(CONFIG.shows).includes(p.show) && Array.isArray(p.split) && p.split.length === 3
+    && p.split.every((x) => Number.isFinite(x) && x >= 0) && Math.abs(sum(p.split) - 1000) < 1e-6);
+
+  const validWidths = (w, n) => Array.isArray(w) && w.length === n
+    && w.every((x) => Number.isInteger(x) && x > 0) && sum(w) === FULL;
+
+  /** ×0 を追加する前の形式で保存された、進行中のゲームを続きから遊べるようにする */
+  function oldGame(g) {
+    if (!g || typeof g !== 'object' || g.table) return g;
+    const old = {
+      normal: 'x2 stop kakuhen stop x2 stop x2 reverse', kakuhen: 'x2 stop x2 kakuhen x2 reverse x2 super',
+      super: 'x2 x2 x2 x2 x2 x2 x2 stop', noKakuhen: 'x2 stop x2 stop x2 stop x2 reverse',
+    }, table = {};
+    for (const key of keysFor(g.kakuhen)) table[key] = { cells: old[key].split(' '), w: (g.odds && g.odds[key]) || equal(8) };
+    const n = Object.assign({}, g, { table });
+    delete n.odds;
+    return n;
+  }
+
+  function validGame(g) {
+    if (!g || typeof g !== 'object' || typeof g.id !== 'string') return false;
+    if (!CONFIG.limits.includes(g.limit) || clampBase(g.base) !== g.base) return false;
+    if (typeof g.kakuhen !== 'boolean' || !['normal', 'kakuhen', 'super'].includes(g.mode)) return false;
+    if (!Number.isInteger(g.chain) || g.chain < 0 || g.chain > g.limit) return false;
+    if (!Number.isInteger(g.mult) || g.mult < Math.pow(2, g.chain) || g.mult > Math.pow(IC.multMax, g.chain) || !Number.isFinite(g.rotation)) return false;
+    if (!Number.isInteger(g.left) || g.left < 0 || g.left > CONFIG.kakuhenSpins) return false;
+    if (g.mode === 'kakuhen' && g.left < 1) return false;
+    if (!keysFor(g.kakuhen).every((k) => g.table[k] && Array.isArray(g.table[k].cells) && g.table[k].cells.every((c) => canUse(k, c)) && validWidths(g.table[k].w, g.table[k].cells.length))) return false;
+    if (g.split && !(Array.isArray(g.split) && g.split.length === 3 && g.split.every((x) => Number.isInteger(x) && x >= 0) && sum(g.split) === 1000)) return false;
+    if (g.finished) return !g.pending && Number.isFinite(g.finished.delta);
+    if (g.chain >= g.limit) return false;
+    const p = g.pending;
+    return !p || (typeof p.id === 'string' && Number.isInteger(p.index) && p.index >= 0
+      && p.index < tableOf(g).cells.length && Math.abs(p.offset) < 0.5);
+  }
+
+  return {
+    CONFIG, multOf, canUse, randomInt, randomOffset, drawIndex, wheelKey, tableOf, continueRate,
+    BRANCHES, splitOf, branchAt, showTable, showOf, randomSpot, waitsTap, cellGeo, pointerAt, analyze, avgRange, editChain, editSplit,
+    stopAngle, indexAt, spinEnd, spinEase, newGame, inProgress, applyCell, themeOf, expectedValue,
+    rateTable, rateMeanRange, changeRate, editRate, beginRate, commitRate, clearRate,
+    newSave, sanitize, beginSpin, commitSpin, nextGame, changeSettings, resetRecords, clampBase,
+  };
+});

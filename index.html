@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="ja" data-app="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#060914">
+<meta name="format-detection" content="telephone=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ルーレット">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<title>連チャンルーレット</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23f3c04b'/%3E%3Ccircle cx='16' cy='16' r='11' fill='%230a1024'/%3E%3Cpath d='M16 5v11l8 8' stroke='%23f3c04b' stroke-width='3' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-view="chain" data-mode="normal" data-theme="none">
+
+<div id="bg" aria-hidden="true">
+  <i class="bg-kakuhen"></i><canvas class="bg-super" id="bgSuper" width="256" height="256"></canvas>
+  <i class="bg-rate"></i><i class="bg-start"></i><i class="bg-gold"></i><i class="bg-fire"></i><i class="bg-thunder"></i><i class="bg-kiwami"></i>
+</div>
+
+<div id="app">
+  <header class="topbar">
+    <div class="tabs" role="group" aria-label="ルーレットの種類">
+      <button type="button" id="tabChain">連チャン</button><button type="button" id="tabRate">レート</button>
+    </div>
+    <span id="debugBadge" hidden>DEBUG</span>
+    <button type="button" id="openHelp" class="tool">遊び方</button>
+    <button type="button" id="openHistory" class="tool">履歴</button>
+    <button type="button" id="openSettings" class="tool">設定</button>
+  </header>
+
+  <section class="hud chain-only" aria-label="ゲームの状態">
+    <div class="hud-top"><p id="modeLabel" class="mode">通常モード</p><div class="total"><span>合計</span><b id="total">0</b></div></div>
+    <div class="mult"><span class="mult-x">×</span><b id="mult">1</b></div>
+    <div id="pips" class="pips" aria-hidden="true"></div>
+    <dl class="stats">
+      <div><dt>連チャン</dt><dd id="chain">0回</dd></div>
+      <div class="wide"><dt>獲得予定</dt><dd id="points">+100</dd></div>
+      <div><dt>継続率</dt><dd id="rate">50%</dd></div>
+    </dl>
+  </section>
+
+  <section class="hud rate-only" aria-label="レート決定ルーレットの状態">
+    <div class="hud-top"><p class="mode">レート決定　1回勝負</p></div>
+    <div class="mult rate-now"><b id="rateNow">?</b></div>
+    <p class="rate-sub" id="rateSub"></p>
+    <dl class="stats">
+      <div><dt>最低額</dt><dd id="rateLo"></dd></div>
+      <div class="wide"><dt>平均値</dt><dd id="rateMean"></dd></div>
+      <div><dt>最高額</dt><dd id="rateHi"></dd></div>
+    </dl>
+  </section>
+
+  <section class="stage">
+    <div class="frame" id="frame">
+      <svg class="bulbs" viewBox="-200 -200 400 400" aria-hidden="true"></svg><svg class="bulbs" viewBox="-200 -200 400 400" aria-hidden="true"></svg>
+      <div class="wheel" id="wheel"></div>
+      <div class="hub" aria-hidden="true"><i></i></div>
+      <svg class="pointer" id="pointer" viewBox="0 0 40 64" aria-hidden="true">
+        <defs><linearGradient id="pg" x1="0" x2="1"><stop offset="0" stop-color="#fff3c4"/><stop offset=".5" stop-color="#f0b429"/><stop offset="1" stop-color="#8a5a08"/></linearGradient></defs>
+        <path d="M20 62 L5 18 A16 16 0 1 1 35 18 Z" fill="url(#pg)" stroke="#2a1800" stroke-width="2" stroke-linejoin="round"/>
+        <circle cx="20" cy="17" r="8" fill="#e8203a" stroke="#5c0010" stroke-width="1.5"/>
+        <circle cx="17.500" cy="14" r="2.500" fill="#ffc3cb"/>
+      </svg>
+    </div>
+  </section>
+
+  <footer class="controls">
+    <button type="button" id="spin" class="spin"><span id="spinLabel">SPIN</span></button>
+  </footer>
+</div>
+
+<!-- 演出レイヤー -->
+<div id="dim" aria-hidden="true"></div>
+<canvas id="fx" aria-hidden="true"></canvas>
+<div id="flash" aria-hidden="true"></div>
+<div id="fxText" aria-hidden="true"></div>
+<button type="button" id="skip" hidden><span>タップでスキップ</span></button>
+<p id="live" class="sr" aria-live="polite"></p>
+<p id="toast" class="toast" role="status"></p>
+
+<!-- 結果 -->
+<div id="result" class="result" role="dialog" aria-modal="true" aria-labelledby="resTitle" hidden>
+  <div class="result-card">
+    <p id="resTitle" class="res-title"></p>
+    <p id="resDelta" class="res-delta"><span></span></p>
+    <dl class="res-list">
+      <div><dt>最終倍率</dt><dd id="resMult"></dd></div>
+      <div><dt>連チャン</dt><dd id="resChain"></dd></div>
+      <div><dt>合計</dt><dd id="resTotal"></dd></div>
+    </dl>
+    <p id="resBadges" class="badges"></p>
+    <button type="button" id="again" class="spin again">もう一度遊ぶ</button>
+    <div class="res-tools">
+      <button type="button" class="tool" id="resHistory">履歴</button>
+      <button type="button" class="tool" id="resSettings">設定</button>
+      <button type="button" class="tool" id="resRate">レートに切り替え</button>
+    </div>
+  </div>
+</div>
+
+<!-- レート決定の結果 -->
+<div id="rateResult" class="result" role="dialog" aria-modal="true" aria-labelledby="rrTitle" hidden>
+  <div class="result-card">
+    <p id="rrTitle" class="res-title"></p>
+    <p id="rrValue" class="res-delta"><span></span></p>
+    <p id="rrChance" class="note"></p>
+    <button type="button" id="rateAgain" class="spin again">もう一度決める</button>
+    <div class="res-tools">
+      <button type="button" class="tool" id="rrHistory">履歴</button>
+      <button type="button" class="tool" id="rrSettings">設定</button>
+      <button type="button" class="tool" id="rrChain">連チャンに切り替え</button>
+    </div>
+  </div>
+</div>
+
+<!-- 履歴・記録 -->
+<div id="historyModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="hTitle" hidden>
+  <div class="sheet">
+    <div class="sheet-head"><h2 id="hTitle">履歴と記録</h2><button type="button" class="close" data-close>閉じる</button></div>
+    <div class="rate-only">
+      <p class="note">レート決定ルーレットの直近20回です。</p>
+      <ol id="rateHistory" class="history"></ol>
+    </div>
+    <div class="chain-only">
+    <div class="records">
+      <div><span>合計ポイント</span><b id="recTotal">0</b></div>
+      <div><span>最高連チャン</span><b id="recBest">0回</b></div>
+    </div>
+    <dl class="actual">
+      <div><dt>ゲーム数</dt><dd id="recGames"></dd></div>
+      <div><dt>1ゲーム平均</dt><dd id="recAvg"></dd></div>
+      <div><dt>プラス率</dt><dd id="recPlus"></dd></div>
+    </dl>
+    <p id="recTheory" class="note"></p>
+    <button type="button" id="reset" class="reset">記録をリセット</button>
+    <h3>直近20ゲーム</h3>
+    <ol id="historyList" class="history"></ol>
+    </div>
+  </div>
+</div>
+
+<!-- 遊び方 -->
+<div id="helpModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="pTitle" hidden>
+  <div class="sheet">
+    <div class="sheet-head"><h2 id="pTitle">遊び方</h2><button type="button" class="close" data-close>閉じる</button></div>
+    <p>SPINを押し、針が止まったマスで決まります。続くほど倍率が上がります。</p>
+    <ul class="help">
+      <li><b class="b-stop">STOP</b><span>基準ポイント × 倍率を獲得して終了</span></li>
+      <li><b class="b-double ink">×2</b><span>倍率が2倍になり、もう一回</span></li>
+      <li><b class="b-kakuhen">確変?!</b><span>確変・逆払い・×0のどれかに分岐（今は確変<i id="helpSplit"></i>）。タップしたタイミングで決まる。確変なら倍率2倍で、次の<i id="helpSpins"></i>スピンは続きやすい確変ルーレット</span></li>
+      <li><b class="b-super ink">超確変</b><span>倍率2倍。終了まで逆払いなしの超確変ルーレット</span></li>
+      <li><b class="b-reverse">逆払い</b><span>基準ポイント × 倍率を失って終了</span></li>
+      <li><b class="b-zero">×0</b><span>帳消し。それまでの獲得予定が0になって終了</span></li>
+    </ul>
+    <h3>「確変?!」の演出</h3>
+    <p>文字の色で期待度が変わります。青＜緑＜赤＜虹の順に、確変に入りやすくなります。</p>
+    <ul id="helpShows" class="shows"></ul>
+    <p id="helpPlain" class="note" hidden>今は「パネルのみ」の設定なので、いつも青のパネルになり、確変率は分岐の設定どおりです。</p>
+    <p>演出によって確変の入りやすさは違いますが、狙わずに止めた場合の全体の割合は設定どおりです。どの演出も、タップした瞬間に結果が決まります。タップしてから止まるまでに進む量は毎回同じなので、タイミングを狙えます。</p>
+    <p>連打突破の結果は1打目のタイミングで決まり、連打の回数では変わりません。段階クルーンは、玉が落ちるときに▲の前へ来る区画で決まります。確定告知はタップなしで必ず確変です。</p>
+    <p>項目の種類・倍率・出現率は、連チャン画面の「設定」で変えられます。</p>
+    <p>連チャンが上限（今は<i id="helpLimit"></i>回）に達するとCOMPLETE。その倍率のポイントを獲得します。</p>
+    <h3>レート決定ルーレット</h3>
+    <p>連チャンルーレットとは別のルーレットです。画面上部の「レート」で切り替えます。連チャンはなく、1回で金額が決まります。最低額・最高額・平均値・分散度と、金額ごとの確率は、レート画面の「設定」で変えられます。金額の追加や削除もできます。</p>
+    <p class="note">当たる確率は、見えているマスの幅のとおりです。「確変?!」の分岐も、演出の盤面に見えている区画の大きさのとおりです。</p>
+  </div>
+</div>
+
+<!-- 設定 -->
+<div id="settingsModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="sTitle" hidden>
+  <div class="sheet">
+    <div class="sheet-head"><h2 id="sTitle">設定</h2><button type="button" class="close" data-close>閉じる</button></div>
+    <p id="lockNote" class="lock chain-only" hidden>基準ポイント・連チャン上限・確変・平均点数・分散度・項目は、ゲームが終わると変更できます。</p>
+    <fieldset id="rateSettings" class="rate-only">
+      <div class="row"><label for="rMin">最低額</label><input id="rMin" type="number" inputmode="numeric" min="1" max="999999" step="1"></div>
+      <div class="row"><label for="rMax">最高額</label><input id="rMax" type="number" inputmode="numeric" min="2" max="1000000" step="1"></div>
+      <div class="tune">
+        <div class="tune-head"><label for="rMean">平均値</label><input id="rMean" type="number" step="any"></div>
+        <input id="rMeanRange" class="slider" type="range" min="0" max="1000" step="1" aria-label="平均値">
+        <p class="ends"><span id="rMeanMin"></span><span id="rMeanMax"></span></p>
+      </div>
+      <div class="tune">
+        <div class="tune-head"><label for="rSpread">分散度<small>平均と固定した確率はそのまま、ばらつきを変える</small></label><output id="rSpreadOut"></output></div>
+        <input id="rSpread" class="slider" type="range" min="0" max="100" step="1">
+        <p class="ends"><span>平均の近くに集まる</span><span>両端に分かれる</span></p>
+        <p id="rateStuck" class="note" hidden>固定した金額が多く、動かせません。どれかの固定を外すと動かせます。</p>
+      </div>
+      <div class="tune">
+        <dl class="tune-stats">
+          <div><dt>ばらつき（標準偏差）</dt><dd id="rSd"></dd></div>
+          <div><dt>平均以上が出る</dt><dd id="rAbove"></dd></div>
+        </dl>
+        <div class="bars-head"><h3>金額と確率</h3><span id="rateCount"></span></div>
+        <ul id="rateBars" class="rate-bars"></ul>
+        <div class="rate-add"><input id="rateNew" class="field" type="text" inputmode="numeric" autocomplete="off" placeholder="追加する金額" aria-label="追加する金額"><button type="button" id="rateAdd" class="plain">追加</button></div>
+        <p id="rateMsg" class="rate-msg" role="status"></p>
+        <p class="note">金額と確率は、数字を押して変えられます。鍵を閉じた金額（金色）は、平均値や分散度を動かしても確率が変わりません。確率を入れた金額は自動で固定され、残りは合計100%になるよう調整します。</p>
+        <button type="button" id="rateAuto" class="plain">金額と確率を自動に戻す</button>
+        <button type="button" id="rateReset" class="plain">初期設定に戻す</button>
+      </div>
+    </fieldset>
+    <fieldset id="gameSettings" class="chain-only">
+      <div class="row"><label for="base">基準ポイント</label><input id="base" type="number" inputmode="numeric" min="1" max="1000000" step="1"></div>
+      <div class="row"><span id="limitLabel">連チャン上限</span><div class="seg" id="limitSeg" role="group" aria-labelledby="limitLabel"></div></div>
+      <div class="row"><span id="kakuLabel">確変</span><div class="seg" id="kakuSeg" role="group" aria-labelledby="kakuLabel">
+        <button type="button" data-v="1">あり</button><button type="button" data-v="0">なし</button></div></div>
+      <div class="tune">
+        <div class="tune-head"><label for="avg">平均点数<small>1ゲームあたり</small></label><input id="avg" type="number" step="any"></div>
+        <input id="avgRange" class="slider" type="range" min="0" max="1000" step="1" aria-label="平均点数">
+        <p class="ends"><span id="avgMin"></span><span id="avgMax"></span></p>
+      </div>
+      <div class="tune">
+        <div class="tune-head"><label for="rateRange">分散度<small>平均と固定した項目はそのまま、勝敗の差を変える</small></label><output id="rateOut"></output></div>
+        <input id="rateRange" class="slider" type="range" min="0" max="100" step="1">
+        <p class="ends"><span>安定</span><span>荒い</span></p>
+        <p id="chainStuck" class="note" hidden>固定した項目が多く、動かせません。どれかの固定を外すと動かせます。</p>
+      </div>
+      <div class="tune">
+        <dl class="tune-stats">
+          <div><dt>プラスで終わる</dt><dd id="stPlus"></dd></div>
+          <div><dt>ばらつき（標準偏差）</dt><dd id="stSd"></dd></div>
+          <div><dt>確変に入る</dt><dd id="stKaku"></dd></div>
+          <div><dt>COMPLETE</dt><dd id="stComp"></dd></div>
+        </dl>
+        <div class="bars-head"><h3>項目と出現率</h3><span id="chainCount"></span></div>
+        <div class="seg wide" id="wheelSeg" role="group" aria-label="編集する盤面"></div>
+        <div id="oddsBars"></div>
+        <ul id="chainItems" class="rate-bars chain-items"></ul>
+        <div class="rate-add"><select id="chainNew" class="field" aria-label="追加する項目"></select><button type="button" id="chainAdd" class="plain">追加</button></div>
+        <p id="chainMsg" class="rate-msg" role="status"></p>
+        <div id="splitBox">
+          <div class="bars-head"><h3>「確変?!」に止まったときの分岐</h3></div>
+          <ul class="rate-bars chain-items">
+            <li data-v="kakuhen"><span class="chip b-kakuhen">確変</span><div class="rate-bar"><i class="b-kakuhen"></i></div><span></span><output class="pc split-rest"></output><span class="unit">%</span></li>
+            <li data-v="reverse"><span class="chip b-reverse">逆払い</span><div class="rate-bar"><i class="b-reverse"></i></div><span></span><input class="field pc" type="text" inputmode="decimal" autocomplete="off" aria-label="逆払いに分岐する割合（%）"><span class="unit">%</span></li>
+            <li data-v="zero"><span class="chip b-zero">×0</span><div class="rate-bar"><i class="b-zero"></i></div><span></span><input class="field pc" type="text" inputmode="decimal" autocomplete="off" aria-label="×0に分岐する割合（%）"><span class="unit">%</span></li>
+          </ul>
+          <p id="splitMsg" class="rate-msg" role="status"></p>
+          <p class="note">逆払いと×0の割合を決めると、残りが確変になります。平均点数などは、狙わずに止めた場合の計算です。</p>
+        </div>
+        <p class="note">出現率と「×」の倍率は、数字を押して変えられます。鍵を閉じた項目（金色）は、平均点数や分散度を動かしても出現率が変わりません。数字を入れた項目は自動で固定されます。</p>
+        <button type="button" id="tuneReset" class="plain">標準の配分に戻す</button>
+      </div>
+    </fieldset>
+    <div class="row chain-only"><span id="varyLabel">「確変?!」の演出</span><div class="seg" id="varySeg" role="group" aria-labelledby="varyLabel"><button type="button" data-v="1">期待度で変化</button><button type="button" data-v="0">パネルのみ</button></div></div>
+    <label class="row"><span>音</span><input type="checkbox" class="switch" data-set="sound"></label>
+    <label class="row"><span>振動<small id="vibeNote" hidden>この端末は非対応</small></span><input type="checkbox" class="switch" data-set="vibrate"></label>
+    <label class="row"><span>演出短縮<small>回転と演出を短くする</small></span><input type="checkbox" class="switch" data-set="short"></label>
+    <label class="row chain-only"><span>自動再スピン<small>連チャン中は自動で回す</small></span><input type="checkbox" class="switch" data-set="auto"></label>
+    <div id="installRow" class="row" hidden><span>ホーム画面に追加<small id="installNote">アプリのように全画面で開き、通信がなくても遊べます</small></span><button type="button" id="install" class="plain" hidden>追加</button></div>
+  </div>
+</div>
+
+<div id="debug" hidden></div>
+
+<script src="logic.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
