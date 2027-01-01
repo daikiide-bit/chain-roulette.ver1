@@ -18,13 +18,13 @@
 
 <div id="bg" aria-hidden="true">
   <i class="bg-kakuhen"></i><canvas class="bg-super" id="bgSuper" width="256" height="256"></canvas>
-  <i class="bg-rate"></i><i class="bg-start"></i><i class="bg-gold"></i><i class="bg-fire"></i><i class="bg-thunder"></i><i class="bg-kiwami"></i>
+  <i class="bg-rate"></i><i class="bg-flip"></i><i class="bg-hot"></i><i class="bg-start"></i><i class="bg-gold"></i><i class="bg-fire"></i><i class="bg-thunder"></i><i class="bg-kiwami"></i>
 </div>
 
 <div id="app">
   <header class="topbar">
     <div class="tabs" role="group" aria-label="ルーレットの種類">
-      <button type="button" id="tabChain">連チャン</button><button type="button" id="tabRate">レート</button>
+      <button type="button" id="tabChain">連チャン</button><button type="button" id="tabRate">レート</button><button type="button" id="tabFlip">フリップ</button>
     </div>
     <span id="debugBadge" hidden>DEBUG</span>
     <button type="button" id="openHelp" class="tool">遊び方</button>
@@ -55,6 +55,17 @@
     </dl>
   </section>
 
+  <section class="hud flip-only" aria-label="フリップの状態">
+    <div class="hud-top"><p id="flNext" class="mode"></p><p id="flShield" class="fl-shield"></p></div>
+    <div class="mult rate-now"><b id="flNow">?</b></div>
+    <p class="rate-sub fl-sub"><span id="flSub"></span><button type="button" id="flRepick" hidden>選び直す</button></p>
+    <dl class="stats">
+      <div><dt id="flAName"></dt><dd id="flA"></dd></div>
+      <div class="wide"><dt id="flBName"></dt><dd id="flB"></dd></div>
+      <div><dt id="flCName"></dt><dd id="flC"></dd></div>
+    </dl>
+  </section>
+
   <section class="stage">
     <div class="frame" id="frame">
       <svg class="bulbs" viewBox="-200 -200 400 400" aria-hidden="true"></svg><svg class="bulbs" viewBox="-200 -200 400 400" aria-hidden="true"></svg>
@@ -67,9 +78,18 @@
         <circle cx="17.500" cy="14" r="2.500" fill="#ffc3cb"/>
       </svg>
     </div>
+    <div id="flPick" class="fl-pick flip-only" role="group" aria-labelledby="flPickName" hidden>
+      <p id="flPickName">フリップで勝った人をタップ</p>
+      <div id="flPickList"></div>
+    </div>
   </section>
 
   <footer class="controls">
+    <p id="flAvg" class="fl-avg flip-only" hidden></p>
+    <div id="flChoice" class="fl-choice" role="group" aria-label="受け取るか、もう1回か" tabindex="-1" hidden>
+      <button type="button" id="flTake" class="spin fl-take"><span>受け取る</span><b id="flTakeSum"></b><small id="flTakeAll"></small></button>
+      <button type="button" id="flGo" class="spin"><span>もう1回</span><small>勝負盤を回す</small></button>
+    </div>
     <button type="button" id="spin" class="spin"><span id="spinLabel">SPIN</span><small id="hope" hidden></small></button>
     <button type="button" id="openNews" class="news"><b>アプデ履歴</b><span id="newsLine"></span><i aria-hidden="true">›</i></button>
   </footer>
@@ -116,10 +136,33 @@
     <p id="rrValue" class="res-delta"><span></span></p>
     <p id="rrChance" class="note"></p>
     <button type="button" id="rateAgain" class="spin again">もう一度決める</button>
+    <button type="button" id="rrFlip" class="plain">この金額でフリップ</button>
     <div class="res-tools">
       <button type="button" class="tool" id="rrHistory">履歴</button>
       <button type="button" class="tool" id="rrSettings">設定</button>
       <button type="button" class="tool" id="rrChain">連チャンに切り替え</button>
+    </div>
+  </div>
+</div>
+
+<!-- フリップの精算 -->
+<div id="flipResult" class="result" role="dialog" aria-modal="true" aria-labelledby="flTitle" hidden>
+  <div class="result-card fl-card">
+    <div class="fl-main">
+      <p id="flTitle" class="res-title"></p>
+      <p id="flWho" class="fl-who"></p>
+      <p id="flDelta" class="res-delta"><span></span></p>
+      <p class="fl-pay"><span>1人あたりの支払い</span><b id="flPay"></b></p>
+      <p id="flCalc" class="fl-calc"></p>
+    </div>
+    <div class="fl-table"><table><thead><tr><th scope="col">収支表</th><th scope="col">今回</th><th scope="col">合計</th></tr></thead><tbody id="flRows"></tbody></table></div>
+    <div class="fl-foot">
+      <button type="button" id="flipAgain" class="spin again">次のフリップへ</button>
+      <div class="res-tools">
+        <button type="button" class="tool" id="flUndo">取り消す</button>
+        <button type="button" class="tool" id="flHistory">収支と履歴</button>
+        <button type="button" class="tool" id="flSettings">設定</button>
+      </div>
     </div>
   </div>
 </div>
@@ -131,6 +174,14 @@
     <div class="rate-only">
       <p class="note">レート決定ルーレットの直近20回です。</p>
       <ol id="rateHistory" class="history"></ol>
+    </div>
+    <div class="flip-only">
+      <div class="fl-table"><table><thead><tr><th scope="col">全員の収支</th><th scope="col">合計</th></tr></thead><tbody id="flSums"></tbody><tfoot><tr><th scope="row">全員の合計</th><td id="flSumAll"></td></tr></tfoot></table></div>
+      <button type="button" id="flUndo2" class="plain">直前の1ゲームを取り消す</button>
+      <button type="button" id="flReset" class="reset">収支をリセット</button>
+      <p id="flHistoryLock" class="note" hidden>取り消しとリセットは、ゲームが終わるとできます。</p>
+      <h3>直近20ゲーム</h3>
+      <ol id="flipHistory" class="history"></ol>
     </div>
     <div class="chain-only">
     <div class="records">
@@ -189,6 +240,24 @@
     <p class="note">今の設定は、報酬<i id="helpReward"></i>です。「今の期待値」は、ここから狙わずに続けた場合の、報酬込みの平均です。</p>
     <h3>レート決定ルーレット</h3>
     <p>連チャンルーレットとは別のルーレットです。画面上部の「レート」で切り替えます。連チャンはなく、1回で金額が決まります。金額は最低額刻みで並びます（最低額が100なら100、200、300…）。最大16種類で、それより多くなるときは最低額の倍数から選びます。最低額・最高額・平均値・分散度と、金額ごとの確率は、レート画面の「設定」で変えられます。金額の追加や削除もできます。</p>
+    <h3 id="helpFlip">フリップ</h3>
+    <p>実際のカードで行ったポーカーのフリップで、勝った人が回すルーレットです。結果の点数を、負けた人が払います。画面上部の「フリップ」で切り替えます。扱うのはポイントだけです。</p>
+    <ol class="steps">
+      <li>フリップで勝った人の名前をタップします。<b>引き分けのときは回さず、フリップをやり直します。</b></li>
+      <li>スタート盤を1回、必ず回します。</li>
+      <li>「受け取る」か「もう1回」を選びます。もう1回なら勝負盤を回し、また選びます。時間の制限はありません。</li>
+      <li>受け取る・没収・逆払い・上限（MAX）のどれかで終わり、精算します。</li>
+    </ol>
+    <ul class="help">
+      <li><b class="b-fplus">＋ − ×</b><span>獲得予定に足す・引く・掛ける。÷2の端数は切り上げ。1倍より下にはならない</span></li>
+      <li><b class="b-flose">没収</b><span>獲得予定がなくなり、0点で終了</span></li>
+      <li><b class="b-reverse">逆払い</b><span>回した人が、ほかの全員に獲得予定の点数を払って終了</span></li>
+      <li><b class="b-fshield">盾</b><span>没収か逆払いを1回だけ防ぐ。防ぐと盾は消え、獲得予定はそのまま。持っているときに出たら<i id="helpGuard"></i>になる</span></li>
+      <li><b class="b-fhot">激アツ</b><span>続けて激アツ盤を必ず1回回す。その間は受け取れない。盾は持ち越す</span></li>
+    </ul>
+    <p>上限（今は<i id="helpFlipLimit"></i>倍）に達するとMAXになり、自動で受け取ります。受け取ると、負けた人がそれぞれ獲得予定の点数を払います。3人以上なら、回した人は全員分を受け取ります。</p>
+    <div id="helpFlipOdds"></div>
+    <p>平均が最も高くなる降り方をした場合の、ゲーム開始時の平均は<i id="helpFlipAvg"></i>です。盾がないときは、獲得予定が<i id="helpFlipUntil"></i>までなら、続けたほうが平均は高くなります。勝負盤で負ける確率は、盾がなければ毎回<i id="helpFlipRisk"></i>です。</p>
     <p class="note">当たる確率は、見えているマスの幅のとおりです。「確変?!」の分岐も、演出の盤面に見えている区画の大きさのとおりです。</p>
   </div>
 </div>
@@ -227,6 +296,26 @@
         <button type="button" id="rateReset" class="plain">初期設定に戻す</button>
       </div>
     </fieldset>
+    <p id="flLock" class="lock flip-only" hidden>基準ポイント・上限・参加者は、ゲームが終わると変更できます。</p>
+    <fieldset id="flipSettings" class="flip-only">
+      <div class="row"><label for="flBase">基準ポイント</label><input id="flBase" type="number" inputmode="numeric" min="1" max="1000000" step="1"></div>
+      <div class="row"><span id="flLimitLabel">上限<small>達すると自動で受け取る</small></span><div class="seg" id="flLimitSeg" role="group" aria-labelledby="flLimitLabel"></div></div>
+      <div class="tune">
+        <div class="bars-head"><h3>参加者</h3><span id="flCount"></span></div>
+        <ul id="flPeople" class="fl-people"></ul>
+        <button type="button" id="flAdd" class="plain">参加者を追加</button>
+        <p id="flMsg" class="rate-msg" role="status"></p>
+        <p class="note">名前を押すと変えられます。収支が残っている人が抜けても、収支表には残ります。</p>
+      </div>
+      <div class="tune">
+        <dl class="tune-stats">
+          <div><dt>ゲーム開始時の平均</dt><dd id="flStStart"></dd></div>
+          <div><dt>盾なしで続ける目安</dt><dd id="flStUntil"></dd></div>
+        </dl>
+        <p class="note">平均が最も高くなる降り方をした場合の平均です。目安までなら、続けたほうが平均は高くなります。</p>
+      </div>
+    </fieldset>
+    <label class="row flip-only"><span>続けた場合の平均を表示<small>選ぶときに、もう1回の平均を出す</small></span><input type="checkbox" class="switch" id="flShowAvg"></label>
     <fieldset id="gameSettings" class="chain-only">
       <div class="row"><label for="base">基準ポイント</label><input id="base" type="number" inputmode="numeric" min="1" max="1000000" step="1"></div>
       <div class="row"><label for="reward">ルーレット前の報酬<small>ポイント（0〜1億）</small></label><input id="reward" type="number" inputmode="numeric" min="0" max="100000000" step="1"></div>
@@ -301,6 +390,15 @@
   <div class="sheet">
     <div class="sheet-head"><h2 id="nTitle">アップデート履歴</h2><button type="button" class="close" data-close>閉じる</button></div>
     <ol id="newsList" class="news-list"></ol>
+  </div>
+</div>
+
+<!-- 確認 -->
+<div id="confirm" class="confirm" role="alertdialog" aria-modal="true" aria-labelledby="cTitle" aria-describedby="cBody" hidden>
+  <div class="confirm-card">
+    <p id="cTitle" class="res-title"></p>
+    <p id="cBody"></p>
+    <div class="confirm-btns"><button type="button" id="cNo" class="plain">やめる</button><button type="button" id="cYes" class="plain danger"></button></div>
   </div>
 </div>
 

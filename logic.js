@@ -75,6 +75,24 @@
       // values: 手で決めた金額（null は自動）、pins: 出現率を固定した金額 {k: 金額, p: 0.1%単位}（古い順）
       defaults: { min: 100, max: 1000, mean: 400, spread: 50, values: null, pins: [], step: null },
     },
+    // フリップ（ポーカーのフリップに勝った人が回し、結果の点数を負けた人が払う）
+    // wheels は針の位置から時計回りに [項目, 出現率（%）]。盤ごとの合計は100。並べた順に、出現率のとおりの幅のマスになる
+    //   +N・-N: 足す・引く　xN: 掛ける　/N: 割る（端数は切り上げ）
+    //   lose: 没収　reverse: 逆払い　shield: 盾　hot: 激アツ（続けて hot の盤を必ず1回回す）
+    flip: {
+      wheels: {
+        start: [['+1', 17.5], ['+2', 15], ['+3', 10], ['+5', 7.5], ['+1', 17.5], ['+2', 15], ['+3', 10], ['+5', 7.5]],
+        fight: [['lose', 11], ['+2', 6], ['x2', 5], ['/2', 6], ['+5', 5], ['x3', 3], ['-2', 5], ['+3', 6], ['shield', 3],
+          ['lose', 11], ['+1', 8], ['x5', 2], ['reverse', 5], ['+2', 6], ['x2', 5], ['+3', 6], ['hot', 2], ['+5', 5]],
+        hot: [['x2', 20], ['+10', 10], ['x3', 10], ['+20', 5], ['x5', 5], ['x2', 20], ['+10', 10], ['x3', 10], ['+20', 5], ['x5', 5]],
+      },
+      again: '+3',              // 盾を持っているときに、また盾が出たときの効果
+      limits: [30, 50, 100],    // 選べる上限（基準ポイントの何倍か）
+      levels: [10, 30, 50],     // 獲得予定がこの倍率になるごとに、背景と音を盛り上げる
+      people: { min: 2, max: 10, name: 10 },      // 参加者の人数と、名前の文字数の上限
+      stepsMax: 200, historySize: 20,
+      defaults: { base: 100, limit: 100, showAvg: false },
+    },
     defaults: {
       avg: null,                // 平均点数（基準ポイント比）。null は標準の配分
       spread: 50,               // 分散度（0〜100）。50 は標準の配分
@@ -1008,6 +1026,237 @@
     return freshTable(R);
   }
 
+  /* ---------------- フリップ ----------------
+   * 点数はすべて「基準の何倍か」の整数 P で持ち、精算のときに基準を掛ける。
+   * 連チャン・レートとは独立していて、save.flip だけを読み書きする。 */
+  const FC = CONFIG.flip;
+  const FLIP_KEYS = Object.keys(FC.wheels);
+  /** 盤 { cells: マスの並び, w: 各マスの幅 } */
+  const flipTable = (key) => cached('flip' + key, () => ({ cells: FC.wheels[key].map((x) => x[0]), w: FC.wheels[key].map((x) => Math.round((x[1] * FULL) / 100)) }));
+  /** 盾を持っているときは、盾のマスが別の効果に変わる */
+  const flipCell = (k, shield) => (k === 'shield' && shield ? FC.again : k);
+
+  /** マス k の効果。end は終わり方、guard は盾で防いだもの、edge は下限・上限・切り上げで式と答えがずれた印 */
+  function flipStep(P, shield, k, limit) {
+    const c = flipCell(k, shield), out = { k, P, shield, end: null, guard: null, hot: false, edge: null };
+    if (c === 'lose' || c === 'reverse') {
+      if (shield) return Object.assign(out, { shield: false, guard: c });
+      return Object.assign(out, { end: c });
+    }
+    if (c === 'shield') return Object.assign(out, { shield: true });
+    if (c === 'hot') return Object.assign(out, { hot: true });
+    const n = Number(c.slice(1)), x = c[0] === '+' ? P + n : c[0] === '-' ? P - n : c[0] === 'x' ? P * n : P / n;
+    const v = Math.max(1, Math.min(limit, Math.ceil(x)));
+    return Object.assign(out, { P: v, end: v >= limit ? 'max' : null, edge: x < 1 ? 'low' : x > limit ? 'high' : v !== x ? 'up' : null });
+  }
+
+  /** 負ける（盾がなければ没収か逆払いになる）確率 */
+  const flipRisk = (key) => { const t = flipTable(key); return sum(t.w.filter((_, i) => t.cells[i] === 'lose' || t.cells[i] === 'reverse')) / FULL; };
+
+  /** 平均の計算。V(P, 盾)＝「P」と「続けた場合の平均」の大きいほう を、値が変わらなくなるまで繰り返す（すべて基準の何倍か）。
+   *  start: ゲーム開始時の平均、go(P, 盾): 続けた場合の平均、until: 盾なしで続けたほうが平均が高い範囲の上端 */
+  function flipStats(limit) {
+    return cached('fstats' + limit, () => {
+      const odds = (key) => { const t = flipTable(key), m = {}; t.cells.forEach((k, i) => { m[k] = (m[k] || 0) + t.w[i] / FULL; }); return Object.entries(m); };
+      const [start, fight, hot] = ['start', 'fight', 'hot'].map(odds), V = [0, 1].map(() => Array.from({ length: limit + 1 }, (_, P) => P));
+      const spin = (list, P, sh) => list.reduce((a, [k, p]) => {
+        const r = flipStep(P, !!sh, k, limit);
+        return a + p * (r.end === 'lose' ? 0 : r.end === 'reverse' ? -P : r.hot ? spin(hot, P, sh) : V[r.shield ? 1 : 0][r.P]);
+      }, 0);
+      for (let i = 0, gap = 1; gap > 1e-12 && i < 10000; i++) {
+        gap = 0;
+        for (const sh of [0, 1]) for (let P = 1; P < limit; P++) {
+          const v = Math.max(P, spin(fight, P, sh));
+          gap = Math.max(gap, Math.abs(v - V[sh][P]));
+          V[sh][P] = v;
+        }
+      }
+      const go = (P, sh) => (P >= limit ? limit : spin(fight, P, sh ? 1 : 0));
+      let until = 0;
+      for (let P = 1; P < limit; P++) if (go(P, false) > P) until = P;
+      return { start: spin(start, 0, 0), until, go };
+    });
+  }
+
+  const flipLevel = (P) => FC.levels.filter((x) => P >= x).length;
+
+  const newPerson = (id, name) => ({ id, name, sum: 0, out: false });
+  function newFlipGame(settings, rotation, winner) {
+    return {
+      id: newId(), winner: winner || null, base: settings.base, limit: settings.limit,
+      wheel: 'start', P: 0, shield: false,
+      steps: [],          // 計算の履歴 { k: マス, P: 計算後, shield: 計算後の盾, guard, edge }
+      cut: false,         // 長くなりすぎて、古い履歴を省いた印
+      rotation: offBorder(rotation || 0, flipTable('start').w),
+      pending: null,      // 回転前に保存する抽選結果 { id, wheel, index, cell, offset }
+      finished: null,     // { result: 'take'|'max'|'lose'|'reverse', pay: 1人あたりの支払い, delta: 回した人の増減, rows: [[参加者の id, 名前, 増減]] }
+    };
+  }
+  function newFlip() {
+    const settings = Object.assign({}, FC.defaults);
+    // people の out は、収支が残ったまま抜けた人。last は、取り消せる直前の1ゲーム { id, rows }
+    return { settings, people: [newPerson(1, 'プレイヤー1'), newPerson(2, 'プレイヤー2')], next: 3, game: newFlipGame(settings), history: [], last: null };
+  }
+  const flipOn = (g) => !g.finished && (!!g.pending || g.P > 0);
+  const playing = (F) => F.people.filter((x) => !x.out);
+  const withFlip = (save, patch) => Object.assign({}, save, { flip: Object.assign({}, save.flip, patch) });
+  /** 選択を待っているか（受け取るか、もう1回か） */
+  const flipChoosing = (g) => !g.finished && !g.pending && g.P > 0 && g.wheel === 'fight';
+
+  /** フリップに勝った人を選ぶ。最初の1回を回すまでは選び直せる */
+  function pickFlip(save, id) {
+    const F = save.flip, g = F.game;
+    if (flipOn(g) || g.finished || !(id === null || playing(F).some((x) => x.id === id))) return save;
+    return withFlip(save, { game: Object.assign({}, g, { winner: id }) });
+  }
+
+  /** 抽選して pending に入れる。回す人がいない・抽選済み・終了済みなら何もしない */
+  function beginFlip(save, forcedIndex) {
+    const g = save.flip.game;
+    if (g.winner === null || g.pending || g.finished) return save;
+    const { cells, w } = flipTable(g.wheel), forced = Number.isInteger(forcedIndex) && forcedIndex >= 0 && forcedIndex < w.length;
+    const index = forced ? forcedIndex : drawIndex(w);
+    return withFlip(save, { game: Object.assign({}, g, { pending: { id: newId(), wheel: g.wheel, index, cell: cells[index], offset: randomOffset() } }) });
+  }
+
+  /** 精算。回した人の増減と、ほかの全員の増減を足すと必ず0になる */
+  function settleFlip(F, g, result) {
+    const list = playing(F), others = list.length - 1, pay = result === 'lose' ? 0 : g.P * g.base, sign = result === 'reverse' ? -1 : 1;
+    const rows = list.map((x) => [x.id, x.name, pay ? (x.id === g.winner ? sign * pay * others : -sign * pay) : 0]);
+    const delta = pay ? sign * pay * others : 0, who = list.find((x) => x.id === g.winner);
+    return {
+      game: Object.assign({}, g, { finished: { result, pay, delta, rows } }),
+      // 直前の精算を取り消すために残していた、収支0の抜けた人は、ここで外す
+      people: F.people.filter((x) => !x.out || x.sum !== 0).map((x) => { const r = rows.find((y) => y[0] === x.id); return r ? Object.assign({}, x, { sum: x.sum + r[2] }) : x; }),
+      last: { id: g.id, rows: rows.map((r) => [r[0], r[2]]) },
+      history: [{ id: g.id, result, name: who.name, P: g.P, pay, delta, n: list.length }].concat(F.history.filter((h) => h.id !== g.id)).slice(0, FC.historySize),
+    };
+  }
+
+  /** 抽選結果を1度だけ反映する。spinId が一致しなければ何もしない。outcome は演出に渡す内容 */
+  function commitFlip(save, spinId) {
+    const F = save.flip, g = F.game, p = g.pending;
+    if (!p || p.id !== spinId) return { save, outcome: null };
+    const r = flipStep(g.P, g.shield, p.cell, g.limit), wheel = r.end ? g.wheel : r.hot ? 'hot' : 'fight';
+    const steps = g.steps.concat({ k: p.cell, P: r.P, shield: r.shield, guard: r.guard, edge: r.edge });
+    const after = Object.assign({}, g, {
+      pending: null, P: r.P, shield: r.shield, wheel, steps: steps.slice(-FC.stepsMax), cut: g.cut || steps.length > FC.stepsMax,
+      rotation: offBorder(stopAngle(p.index, p.offset, flipTable(p.wheel).w), flipTable(wheel).w),
+    });
+    const next = withFlip(save, r.end ? settleFlip(F, after, r.end) : { game: after });
+    return { save: next, outcome: { cell: p.cell, index: p.index, step: r, before: g, after: next.flip.game } };
+  }
+
+  /** 受け取って終わる。選択を待っているときに、1度だけ */
+  function takeFlip(save, gameId) {
+    const g = save.flip.game;
+    return flipChoosing(g) && g.id === gameId ? withFlip(save, settleFlip(save.flip, g, 'take')) : save;
+  }
+
+  /** 精算を見終えたら、次のゲームへ */
+  function clearFlip(save) {
+    const F = save.flip;
+    return F.game.finished ? withFlip(save, { game: newFlipGame(F.settings, F.game.rotation) }) : save;
+  }
+
+  /** 直前の1ゲームを取り消して、収支を元に戻す。1度だけ。ゲームの途中はできない */
+  function undoFlip(save, gameId) {
+    const F = save.flip, t = F.last;
+    if (!t || t.id !== gameId || flipOn(F.game)) return save;
+    const people = F.people.map((x) => { const r = t.rows.find((y) => y[0] === x.id); return r ? Object.assign({}, x, { sum: x.sum - r[1] }) : x; }).filter((x) => !x.out || x.sum !== 0);
+    return clearFlip(withFlip(save, { people, last: null, history: F.history.filter((h) => h.id !== t.id) }));
+  }
+
+  /** 全員の収支を0に戻す。ゲームの途中はできない */
+  function resetFlip(save) {
+    if (flipOn(save.flip.game)) return save;
+    return withFlip(save, { people: playing(save.flip).map((x) => Object.assign({}, x, { sum: 0 })), last: null });
+  }
+
+  /** 基準ポイントと上限は、ゲームの途中は変えられない */
+  function changeFlip(save, patch) {
+    const F = save.flip, s = Object.assign({}, F.settings), free = !flipOn(F.game);
+    if (typeof patch.showAvg === 'boolean') s.showAvg = patch.showAvg;
+    if (free && patch.base !== undefined && clampBase(patch.base) !== null) s.base = clampBase(patch.base);
+    if (free && FC.limits.includes(patch.limit)) s.limit = patch.limit;
+    return withFlip(save, { settings: s, game: free && !F.game.finished ? Object.assign(newFlipGame(s, F.game.rotation, F.game.winner), { id: F.game.id }) : F.game });
+  }
+
+  /** 前後の空白と改行を除き、長すぎる名前は切る */
+  const cleanName = (v) => [...String(v).replace(/\s+/g, ' ').trim()].slice(0, FC.people.name).join('').trim();
+  /** 参加者を1つ編集する。できないときは save を変えず error を返す。ゲームの途中はできない。
+   *  {type:'add'} {type:'remove',id} {type:'back',id} … 追加・抜ける・戻る　{type:'name',id,name} … 名前の変更
+   *  収支が残っている人は、抜けても収支表に残す（合計が0のままになるように） */
+  function editFlip(save, op) {
+    const F = save.flip, now = playing(F), fail = (error) => ({ save, error }), who = F.people.find((x) => x.id === op.id);
+    if (flipOn(F.game)) return fail('locked');
+    const done = (patch) => {
+      const next = withFlip(save, patch), g = next.flip.game;
+      return { save: g.winner !== null && !g.finished && !playing(next.flip).some((x) => x.id === g.winner) ? pickFlip(next, null) : next, error: null };
+    };
+    if (op.type === 'add') {
+      if (now.length >= FC.people.max) return fail('full');
+      let n = 1;
+      while (F.people.some((x) => x.name === `プレイヤー${n}`)) n++;
+      return done({ people: F.people.concat(newPerson(F.next, `プレイヤー${n}`)), next: F.next + 1 });
+    }
+    if (!who) return fail('missing');
+    const set = (patch) => F.people.map((x) => (x === who ? Object.assign({}, x, patch) : x));
+    if (op.type === 'back') return !who.out ? fail('missing') : now.length >= FC.people.max ? fail('full') : done({ people: set({ out: false }) });
+    if (op.type === 'remove') {
+      if (who.out) return fail('missing');
+      if (now.length <= FC.people.min) return fail('few');
+      const keep = who.sum !== 0 || !!(F.last && F.last.rows.some((r) => r[0] === who.id && r[1] !== 0));
+      return done({ people: keep ? set({ out: true }) : F.people.filter((x) => x !== who) });
+    }
+    const name = cleanName(op.name);
+    if (!name) return fail('empty');
+    if (F.people.some((x) => x !== who && x.name === name)) return fail('duplicate');
+    return done({ people: set({ name }) });
+  }
+
+  function sanitizeFlip(raw) {
+    const F = newFlip(), int = Number.isSafeInteger, r = raw && typeof raw === 'object' ? raw : {}, s = r.settings || {};
+    if (typeof s.base === 'number' && clampBase(s.base) !== null) F.settings.base = clampBase(s.base);
+    if (FC.limits.includes(s.limit)) F.settings.limit = s.limit;
+    if (typeof s.showAvg === 'boolean') F.settings.showAvg = s.showAvg;
+    const list = Array.isArray(r.people) ? r.people : [], now = list.filter((x) => x && !x.out).length;
+    const ok = list.every((x, i) => x && int(x.id) && x.id > 0 && typeof x.name === 'string' && x.name && cleanName(x.name) === x.name && int(x.sum) && typeof x.out === 'boolean'
+      && list.findIndex((y) => y.id === x.id) === i && list.findIndex((y) => y.name === x.name) === i);
+    if (ok && now >= FC.people.min && now <= FC.people.max) {
+      // 合計が0でない収支は壊れているので、全員0から始める
+      const zero = sum(list.map((x) => x.sum)) === 0;
+      F.people = list.map((x) => ({ id: x.id, name: x.name, sum: zero ? x.sum : 0, out: x.out }));
+      F.next = Math.max(int(r.next) ? r.next : 1, ...list.map((x) => x.id + 1));
+    }
+    const rowsOk = (v, n) => Array.isArray(v) && v.length >= FC.people.min && v.every((x) => Array.isArray(x) && x.length === n && int(x[0]) && int(x[n - 1])) && sum(v.map((x) => x[n - 1])) === 0;
+    const ends = ['take', 'max', 'lose', 'reverse'];
+    if (Array.isArray(r.history)) F.history = r.history.filter((h) => h && typeof h.id === 'string' && ends.includes(h.result) && typeof h.name === 'string' && [h.P, h.pay, h.delta, h.n].every(int)).slice(0, FC.historySize);
+    if (r.last && typeof r.last.id === 'string' && rowsOk(r.last.rows, 2) && r.last.rows.every((x) => x[1] === 0 || F.people.some((y) => y.id === x[0]))) F.last = { id: r.last.id, rows: r.last.rows };
+    const g = validFlipGame(r.game, F, rowsOk, ends) ? r.game : null;
+    F.game = g || newFlipGame(F.settings);
+    const p = F.game.pending;
+    if (p) {
+      // 盤の配分を変えたあとでも、回転前に保存した結果のまま決まるようにする。そのマスがなくなっていれば、回す前に戻す
+      const { cells } = flipTable(p.wheel), i = cells[p.index] === p.cell ? p.index : cells.indexOf(p.cell);
+      if (i !== p.index) F.game = Object.assign({}, F.game, { pending: i < 0 ? null : Object.assign({}, p, { index: i }) });
+    }
+    // 始める前のゲームは、いつも今の設定に合わせる
+    if (!flipOn(F.game) && !F.game.finished && (F.game.base !== F.settings.base || F.game.limit !== F.settings.limit)) F.game = newFlipGame(F.settings, F.game.rotation, F.game.winner);
+    return F;
+  }
+  function validFlipGame(g, F, rowsOk, ends) {
+    if (!g || typeof g !== 'object' || typeof g.id !== 'string' || !FC.limits.includes(g.limit) || clampBase(g.base) !== g.base) return false;
+    if (!FLIP_KEYS.includes(g.wheel) || typeof g.shield !== 'boolean' || typeof g.cut !== 'boolean' || !Number.isFinite(g.rotation)) return false;
+    if (!Number.isInteger(g.P) || g.P < 0 || g.P > g.limit || (g.P === 0) !== (g.wheel === 'start')) return false;
+    if (!Array.isArray(g.steps) || g.steps.length > FC.stepsMax || (g.steps.length === 0) !== (g.P === 0)) return false;
+    if (!g.steps.every((x) => x && typeof x.k === 'string' && Number.isInteger(x.P) && typeof x.shield === 'boolean')) return false;
+    const f = g.finished, p = g.pending, here = playing(F).some((x) => x.id === g.winner);
+    if (f) return !p && ends.includes(f.result) && [f.pay, f.delta].every(Number.isSafeInteger) && rowsOk(f.rows, 3) && f.rows.every((x) => typeof x[1] === 'string');
+    if (g.P >= g.limit || !(here || (g.winner === null && !p && g.P === 0))) return false;
+    return !p || (typeof p.id === 'string' && p.wheel === g.wheel && Number.isInteger(p.index) && p.index >= 0 && typeof p.cell === 'string' && Math.abs(p.offset) < 0.5);
+  }
+
   /* ---------------- 保存データ ----------------
    * 設定・履歴・記録・進行中ゲームを1つにまとめ、常に一括で書き込む。
    * 「結果の確定」と「合計への加算」がずれて保存されることを防ぐため。 */
@@ -1018,7 +1267,7 @@
 
   function newSave() {
     const settings = Object.assign({}, CONFIG.defaults);
-    return { v: 1, settings, history: [], records: newRecords(), game: newGame(settings), rate: newRate(), view: 'chain' };
+    return { v: 1, settings, history: [], records: newRecords(), game: newGame(settings), rate: newRate(), flip: newFlip(), view: 'chain' };
   }
 
   function clampBase(v) {
@@ -1168,7 +1417,8 @@
       if (Array.isArray(x) && x.length === 2 && x.every((n) => Number.isInteger(n) && n >= 0) && x[1] <= x[0]) s.records.shows[k] = [x[0], x[1]];
     }
     s.rate = sanitizeRate(raw.rate);
-    if (raw.view === 'rate') s.view = 'rate';
+    s.flip = sanitizeFlip(raw.flip);
+    if (raw.view === 'rate' || raw.view === 'flip') s.view = raw.view;
     const g = oldGame(raw.game), had = !!(g && g.table && g.table.kakuhen && Array.isArray(g.table.kakuhen.cells) && g.table.kakuhen.cells.includes('kakuhen'));
     // 確変中の盤面に「確変?!」があった頃のゲーム：途中なら、そのマスを ×2 にして続ける
     if (had) g.table = Object.assign({}, g.table, { kakuhen: Object.assign({}, g.table.kakuhen, { cells: g.table.kakuhen.cells.map((c) => (c === 'kakuhen' ? 'x2' : c)) }) });
@@ -1237,6 +1487,7 @@
     BRANCHES, splitOf, branchAt, showTable, showOf, drawSlip, randomSpot, waitsTap, cellGeo, pointerAt, analyze, rewardStats, outlook, totalIf, avgRange, editChain, editSplit,
     stopAngle, indexAt, spinEnd, spinEase, newGame, inProgress, applyCell, themeOf, expectedValue,
     rateTable, rateMeanRange, stepOf, changeRate, editRate, beginRate, commitRate, clearRate,
+    flipTable, flipCell, flipStep, flipRisk, flipStats, flipLevel, flipOn, flipChoosing, pickFlip, beginFlip, commitFlip, takeFlip, clearFlip, undoFlip, resetFlip, changeFlip, editFlip,
     newSave, sanitize, beginSpin, commitSpin, nextGame, changeSettings, resetRecords, clampBase,
   };
 });

@@ -2,7 +2,7 @@
   "id": "./",
   "name": "連チャンルーレット",
   "short_name": "ルーレット",
-  "description": "連チャンルーレットとレート決定ルーレット",
+  "description": "連チャン・レート・フリップの3つのルーレット",
   "lang": "ja",
   "start_url": "./",
   "scope": "./",
