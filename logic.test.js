@@ -883,6 +883,29 @@ test('アプリ化：sw.js の版が、配るファイルの中身と一致す�
   for (const i of m.icons) assert.ok(files.includes(i.src), i.src);
 });
 
+/* ---------------- デザインテーマ ---------------- */
+test('デザイン: どのテーマと、でたらめなカスタムの3色でも、文字の明暗比が4.5以上', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const store = {}, root = {}, el = () => ({ dataset: {}, toggleAttribute() {} });
+  const document = { createElement: el, documentElement: el(), head: { append() {} }, querySelector: () => null };
+  const localStorage = { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; } };
+  new Function('window', 'document', 'localStorage', fs.readFileSync(path.join(__dirname, 'skin.js'), 'utf8'))(root, document, localStorage);
+  const S = root.RouletteSkin, stops = (v) => v.match(/#[0-9a-f]{6}/gi) || [];
+  const check = (name) => {
+    const v = S.sample(S.id);
+    const ok = (a, b) => { for (const c of stops(v[b])) assert.ok(S.contrast(v[a], c) >= 4.5, `${name} ${a} / ${b} ${S.contrast(v[a], c)}`); };
+    for (const a of ['text', 'sub', 'strong', 'pale', 'lead', 'gold', 'good', 'bad']) for (const b of ['ink', 'panel', 'panel-hi', 'field']) ok(a, b);
+    for (const [a, b] of [['spin-ink', 'spin-bg'], ['fast-ink', 'fast-bg'], ['on-tab', 'gold'], ['on-main', 'fast-on'], ['spin-kaku-ink', 'spin-kaku'], ['spin-super-ink', 'spin-super'], ['on-toast', 'toast']]) ok(a, b);
+  };
+  assert.deepEqual(S.list.map((x) => x.name), ['標準', '深海司令室', '重機ドック', 'ネオン街', '漆と金箔', 'カスタム']);
+  for (const id of ['deep', 'dock', 'neon', 'urushi']) { S.set(id); check(id); assert.equal(JSON.parse(store[S.KEY]).id, id); }
+  const any = ['#ffffff', '#000000', '#808080', '#ff0000', '#00ff00', '#0000ff', '#ffff00'];
+  for (const bg of any) for (const main of any) for (const sub of any) { S.set('custom', { bg, main, sub }, false); check([bg, main, sub].join()); }
+  assert.equal(JSON.parse(store[S.KEY]).id, 'urushi', '選んでいる途中の色は保存しない');
+  S.set('std');
+  assert.equal(S.sample('std').ink, '#060914');
+});
+
 /* ---------------- ルーレット前の報酬 ---------------- */
 const close = (a, b, d, t) => assert.ok(Math.abs(a - b) <= d, `${t || ''} ${a} / ${b}`);
 /** 終わり方 result・倍率 mult で精算した save を返す */
@@ -1109,6 +1132,61 @@ test('フリップ：分散度を0から100まで動かしても、平均はず�
   }
 });
 
+test('フリップ：平均連チャン数を指定したときの標準偏差が、仕様の値と一致する', () => {
+  const std = L.flipStats(fset()).avg, board = L.newSave().flip.game.table;
+  // 自動のときは、今までの配分と同じ
+  assert.equal(fset().turns, null); near(std, 5.619166535676848, 1e-12); near(L.flipStats(fset()).sd, 16.843725309723613, 1e-12); near(L.flipStats(fset()).turns, 3.79, 0.005);
+  for (const [avg, turns, ...sds] of [[std, 3, 11.336, 13.260, 24.687], [std, 3.5, 11.997, 15.431, 32.208], [std, 5, 15.146, 21.328, 35.416], [3, 3, 6.592, 9.457, 23.106]]) {
+    [0, 50, 100].forEach((spread, i) => { const r = L.flipStats(fset({ avg, turns, spread })); near(r.sd, sds[i], 0.001); near(r.avg, avg, 1e-6); near(r.turns, turns, 1e-6); });
+  }
+  const r = L.flipTurnsRange(fset());
+  near(r.min, 2.78, 0.005); near(r.max, 6.56, 0.005);
+  // 自動に戻すと、元の盤になる
+  const s = L.changeFlip(L.newSave(), { turns: 4.5 });
+  assert.notDeepEqual(s.flip.game.table, board); assert.deepEqual(L.changeFlip(s, { turns: null }).flip.game.table, board);
+});
+
+test('フリップ：平均値・分散度・平均連チャン数は、1つを動かしてもほかの指定値を保ち、範囲外は端に収まる', () => {
+  const pinned = { pins: [{ k: 'lose', p: 120 }, { k: 'x2', p: 150 }] }, few = { items: [{ k: 'stop', p: 300 }, { k: '+20', p: 200 }, { k: 'x9', p: 100 }, { k: '-5', p: 200 }, { k: '/3', p: 150 }, { k: 'reverse', p: 50 }] };
+  for (const set of [{}, pinned, few, { limit: 30 }]) {
+    const start = L.newSave(), F = start.flip;
+    let s = Object.assign({}, start, { flip: Object.assign({}, F, { settings: fset(set) }) });
+    const check = (avg, turns, spread) => {
+      const q = s.flip.settings, r = L.flipStats(q), b = boardOf(s, 'fight');
+      near(r.avg, avg, 1e-6); near(r.turns, turns, 1e-6); assert.equal(q.spread, spread); assert.ok(ring(b));
+      for (const x of set.pins || []) near(share(b, x.k), x.p / 1000, 2e-6);
+      for (const x of r.odds) assert.ok(x.p >= (x.k === 'stop' ? 0.05 : 0.005) - 1e-9);
+      return r.sd;
+    };
+    s = L.changeFlip(s, { avg: 6 });
+    let r = L.flipTurnsRange(s.flip.settings);
+    const turns = (r.min * 2 + r.max) / 3;
+    s = L.changeFlip(s, { turns });
+    let last = -1;
+    for (const spread of [0, 15, 30, 50, 65, 80, 100]) { s = L.changeFlip(s, { spread }); const sd = check(6, turns, spread); assert.ok(sd >= last - 1e-9); last = sd; }
+    s = L.changeFlip(s, { avg: 6.5 }); check(6.5, turns, 100);
+    r = L.flipTurnsRange(s.flip.settings);
+    s = L.changeFlip(s, { turns: 99 }); check(6.5, r.max, 100);
+    s = L.changeFlip(s, { turns: -99 }); check(6.5, r.min, 100);
+  }
+  for (const turns of [NaN, Infinity, 'x', undefined]) assert.equal(L.changeFlip(L.newSave(), { turns }).flip.settings.turns, null);
+});
+
+test('フリップ：平均連チャン数の保存。ないときは自動。終わる項目をすべて固定すると動かせない', () => {
+  const s = L.changeFlip(L.newSave(), { turns: 4.2, avg: 7, spread: 70 });
+  assert.deepEqual(L.sanitize(JSON.parse(JSON.stringify(s))).flip, s.flip);
+  const old = JSON.parse(JSON.stringify(L.newSave()));
+  delete old.flip.settings.turns;
+  assert.deepEqual(L.sanitize(old).flip.settings, fset()); assert.deepEqual(L.sanitize(old).flip.game.table, L.newSave().flip.game.table);
+  for (const bad of ['4', {}, null, true]) { const x = JSON.parse(JSON.stringify(s)); x.flip.settings.turns = bad; assert.equal(L.sanitize(x).flip.settings.turns, null); }
+  const all = fset({ pins: [{ k: 'stop', p: 220 }, { k: 'lose', p: 100 }, { k: 'reverse', p: 50 }] }), r = L.flipTurnsRange(all);
+  assert.ok(r.max - r.min < 1e-6); near(r.min, L.flipStats(all).turns, 1e-6); near(L.flipStats(Object.assign({}, all, { turns: r.min })).avg, L.flipStats(all).avg, 1e-6);
+  // 出現率を打ち込んでも、ほかの項目の比を保つ。標準に戻すと自動
+  const e = L.editFight(s, { type: 'chance', k: '+3', percent: 20 });
+  assert.equal(e.error, null); near(L.flipStats(e.save.flip.settings).turns, e.save.flip.settings.turns, 1e-6); near(share(boardOf(e.save, 'fight'), '+3'), 0.2, 2e-6);
+  assert.deepEqual(L.changeFlip(s, { avg: null, spread: 50, turns: null, items: null }).flip.settings, fset());
+});
+
 test('フリップ：平均値は選べる範囲に収まる。上限を変えても指定した平均値を保つ', () => {
   let s = L.changeFlip(L.newSave(), { avg: 8 });
   near(L.flipStats(s.flip.settings).avg, 8, 1e-6);
@@ -1301,7 +1379,7 @@ test('フリップ：ゲームの途中は、どの設定も変えられない',
   assert.deepEqual([s.flip.game.base, s.flip.game.limit, s.flip.game.winner], [200, 30, 1], '回す前なら反映され、選んだ人はそのまま');
   for (const t of [L.beginFlip(s), flipTo(s, '+2')]) {
     for (const op of [{ type: 'add' }, { type: 'remove', id: 2 }, { type: 'name', id: 1, name: 'A' }]) assert.deepEqual(L.editFlip(t, op), { save: t, error: 'locked' });
-    assert.equal(L.changeFlip(t, { base: 5, limit: 100, avg: 9, spread: 10, items: null }), t);
+    assert.equal(L.changeFlip(t, { base: 5, limit: 100, avg: 9, spread: 10, turns: 3, items: null }), t);
   }
   for (const [v, want] of [[0, 1], [-5, 1], [2e9, 1e6], [12.7, 12], ['x', 12], [NaN, 12]]) { s = L.changeFlip(s, { base: v }); assert.equal(s.flip.settings.base, want); assert.equal(s.flip.game.base, want); }
   assert.equal(L.changeFlip(s, { limit: 77 }).flip.settings.limit, 30);

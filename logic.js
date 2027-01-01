@@ -60,6 +60,7 @@
     historySize: 20,
     tuning: {
       tilt: 2.8,                // 平均点数を動かせる広さ
+      ending: [-3, 4],          // フリップの平均連チャン数（終わりやすさ）を動かせる広さ
       swing: 0.8,               // 分散度を動かせる広さ
       floor: 0.025,             // 自動で動かす項目の、出現率の下限
     },
@@ -94,8 +95,8 @@
       levels: [10, 30, 50],     // 獲得予定がこの倍率になるごとに、背景と音を盛り上げる
       people: { min: 2, max: 10, name: 10 },      // 参加者の人数と、名前の文字数の上限
       stepsMax: 200, historySize: 20,
-      // avg: 平均値（基準の何倍か。null は標準の配分）、spread: 分散度、items: 編集した項目 [{k, p: 0.1%単位}]、pins: 出現率を固定した項目（古い順）
-      defaults: { base: 100, limit: 100, avg: null, spread: 50, items: null, pins: [], pay: 'pick' },
+      // avg: 平均値（基準の何倍か。null は標準の配分）、spread: 分散度、turns: 平均連チャン数（1ゲームで回す回数の平均。null は自動）、items: 編集した項目 [{k, p: 0.1%単位}]、pins: 出現率を固定した項目（古い順）
+      defaults: { base: 100, limit: 100, avg: null, spread: 50, turns: null, items: null, pins: [], pay: 'pick' },
     },
     defaults: {
       avg: null,                // 平均点数（基準ポイント比）。null は標準の配分
@@ -375,13 +376,16 @@
   const joy = (k) => ({ stop: 1, zero: 0, reverse: -1, kakuhen: 2.5, super: 3 }[k] !== undefined
     ? { stop: 1, zero: 0, reverse: -1, kakuhen: 2.5, super: 3 }[k] : 1 + Math.log2(multOf(k)));
 
-  /** 各項目の出現率（合計1）。hold があれば、その項目は hold.p より下げず、足りない分をほかの項目から引く */
-  function tilted(items, pins, joyOf, a, b, hold) {
+  /** 各項目の出現率（合計1）。hold があれば、その項目は hold.p より下げず、足りない分をほかの項目から引く。
+   *  c は終わりやすさ（フリップの平均連チャン数を指定したとき）。ENDS の項目だけ、指数の中に c を足す。このとき hold の項目は、はじめから hold.p を下限として計算する */
+  const ENDS = ['stop', 'lose', 'reverse'];
+  function tilted(items, pins, joyOf, a, b, hold, c) {
     const least = IC.least / 1000, free = items.filter((x) => !pins.some((y) => y.k === x.k)), room = 1 - sum(pins.map((x) => x.p)) / 1000;
     const h = hold ? free.findIndex((x) => x.k === hold.k) : -1;
     let low = free.map((x) => Math.min(x.p / 1000, Math.max(least, Math.min(TC.floor, x.p / 2000))));
     if ((sum(low) + (h < 0 ? 0 : hold.p - low[h])) * 1.2 > room) low = free.map(() => least);
-    const e = free.map((x, i) => Math.log(Math.max(1e-6, x.p / 1000 - low[i])) + a * joyOf(x.k) + b * (joyOf(x.k) - 0.5) * (joyOf(x.k) - 0.5));
+    if (c !== undefined && h >= 0) low[h] = hold.p;
+    const e = free.map((x, i) => Math.log(Math.max(1e-6, x.p / 1000 - low[i])) + a * joyOf(x.k) + b * (joyOf(x.k) - 0.5) * (joyOf(x.k) - 0.5) + (c && ENDS.includes(x.k) ? c : 0));
     const top = Math.max(...e), q = e.map((v) => Math.exp(v - top));
     let z = sum(q), spare = Math.max(0, room - sum(low));
     if (h >= 0 && z > q[h] && low[h] + (spare * q[h]) / z < hold.p) { spare = Math.max(0, spare + low[h] - hold.p); z -= q[h]; low[h] = hold.p; q[h] = 0; }
@@ -450,9 +454,11 @@
   /** 平均と分散度に合う a・b の求め方。連チャンとフリップで共通。
    *  key(s): 配分に関わる設定の目印、avgAt・sdAt(s, a, b): 平均・標準偏差（基準の何倍か）、grid(s): 平均を調べる a の並び、
    *  near: 平均を合わせる細かさ、fine: 両端の手前で向きが変わっていないかを、さらに細かく確かめる、
-   *  rises(s): a を上げると平均も上がり続けるか（そのときは全体を調べず、範囲を狭めて探す） */
-  function tuner({ name, key, avgAt, sdAt, grid, near, fine, rises }) {
+   *  rises(s): a を上げると平均も上がり続けるか（そのときは全体を調べず、範囲を狭めて探す）、
+   *  turnsAt(s, a, b, c): 1ゲームで回す回数の平均。s.turns（平均連チャン数の指定）があるときだけ使い、c も動かして平均と回数の両方を合わせる */
+  function tuner({ name, key, avgAt, sdAt, grid, near, fine, rises, turnsAt }) {
     let known = null;      // 最後に調べた分散度の両端 { key, ends }
+    const turnsOf = (s) => (turnsAt && Number.isFinite(s.turns) ? s.turns : null);
     /** a を動かしたときの平均の一覧 [a, 平均] */
     const sweep = (s, b) => cached(`${name}sweep${b}${key(s)}`, () => grid(s).map((a) => [a, avgAt(s, a, b)]));
     /** 今の上限・項目・固定で選べる平均の範囲 */
@@ -497,12 +503,94 @@
       return (lo + hi) / 2;
     }
     const target = (s) => (Number.isFinite(s.avg) ? s.avg : avgAt(s, 0, 0));
+    /* ---- 平均連チャン数 ---- */
+    const [C0, C1] = TC.ending, FAR = 12;      // c の範囲は、分散度 50 で選べる平均連チャン数を決める。ほかの分散度では、指定値を保つために範囲の外も使う（FAR まで）
+    /** c を決めたときに、平均が t になる a。前の答え from の近くから探す。なければ null */
+    function tiltAt(s, c, t, from) {
+      let a = from, y = avgAt(s, a, 0, c) - t, x = a + 0.02, z = avgAt(s, x, 0, c) - t;
+      for (let i = 0; i < 20; i++) {
+        if (Math.abs(z) < 1e-7) return x;
+        const k = (z - y) / (x - a);
+        if (!(Math.abs(k) > 1e-9)) return null;
+        a = x; y = z;
+        x -= Math.max(-0.8, Math.min(0.8, z / k));
+        if (Math.abs(x) > FAR) return null;
+        z = avgAt(s, x, 0, c) - t;
+      }
+      return null;
+    }
+    /** 分散度 50（b = 0）で、平均を t に保ったまま c を動かしたときの [c, a, 回数] の並び。
+     *  回数が同じ向きに変わり続けている間だけを使う。両端が、選べる平均連チャン数の範囲になる */
+    const curve = (s, t, quick) => cached(`${name}turns${quick ? 'q' : ''}${t}${key(s)}`, () => {
+      const a0 = tiltFor(s, 0, t, 1e-7);
+      if (a0 === null) return null;
+      const a1 = tiltAt(s, 0, t, a0);
+      if (a1 === null) return null;
+      const first = [0, a1, turnsAt(s, a1, 0, 0)], list = [first];
+      for (const dir of [1, -1]) {
+        const way = [first];
+        let sign = 0, step = quick ? 1.75 : 0.5;
+        while (step > (quick ? 0.1 : 0.004)) {
+          const was = way[way.length - 1], c = Math.max(C0, Math.min(C1, was[0] + dir * step));
+          if (c === was[0]) break;
+          const prev = way[way.length - 2], a = tiltAt(s, c, t, prev ? was[1] + ((was[1] - prev[1]) * (c - was[0])) / (was[0] - prev[0]) : was[1]);
+          const n = a === null ? null : turnsAt(s, a, 0, c), d = n === null ? 0 : n - was[2];
+          if (Math.abs(d) < 1e-7 || (sign && Math.sign(d) !== sign)) { step /= 3; continue; }      // 行き過ぎたら、幅を狭めて端を探す
+          sign = Math.sign(d); way.push([c, a, n]);
+        }
+        if (dir > 0) list.push(...way.slice(1)); else list.unshift(...way.slice(1).reverse());
+      }
+      return list;
+    });
+    /** 選べる平均連チャン数の範囲。今の平均値・項目・固定・上限で決まり、この中ならどの分散度でも選べる */
+    function turnsRange(s, quick) {
+      const v = curve(s, target(s), quick);
+      if (!v) { const x = solve(Object.assign({}, s, { turns: null })), n = turnsAt(s, x.a, x.b); return { min: n, max: n }; }
+      const a = v[0][2], b = v[v.length - 1][2];
+      return { min: Math.min(a, b), max: Math.max(a, b) };
+    }
+    /** 平均が t、回数が n になる { a, c }。前の答え from から、2変数のニュートン法で求める（傾きは、進むたびに手直しして使い回す）。なければ null */
+    function pairFor(s, b, t, n, rough, from) {
+      const at = (a, c) => [avgAt(s, a, b, c) - t, turnsAt(s, a, b, c) - n], size = (y) => Math.abs(y[0]) / (1 + Math.abs(t)) + Math.abs(y[1]);
+      let { a, c, J } = from, y = at(a, c), old = !!J;
+      for (let i = 0; i < 40; i++) {
+        if (Math.abs(y[0]) < rough && Math.abs(y[1]) < rough) return { a, c, J };
+        if (!J) { const h = 1e-4, p = at(a + h, c), q = at(a, c + h); J = [(p[0] - y[0]) / h, (q[0] - y[0]) / h, (p[1] - y[1]) / h, (q[1] - y[1]) / h]; old = false; }
+        const det = J[0] * J[3] - J[1] * J[2];
+        if (!(Math.abs(det) > 1e-10)) { if (!old) return null; J = null; continue; }
+        let da = (J[1] * y[1] - J[3] * y[0]) / det, dc = (J[2] * y[0] - J[0] * y[1]) / det;
+        const over = Math.max(1, Math.abs(da), Math.abs(dc) / 1.5);      // 1回で進みすぎないようにする
+        da /= over; dc /= over;
+        let z = null;
+        for (let k = 0; k < 5; k++, da /= 3, dc /= 3) { z = at(a + da, c + dc); if (size(z) < size(y) * 0.9999) break; z = null; if (old) break; }
+        if (!z) { if (!old) return null; J = null; continue; }
+        const d2 = da * da + dc * dc, e0 = (z[0] - y[0] - J[0] * da - J[1] * dc) / d2, e1 = (z[1] - y[1] - J[2] * da - J[3] * dc) / d2;
+        J = size(z) > size(y) * 0.3 ? null : [J[0] + e0 * da, J[1] + e0 * dc, J[2] + e1 * da, J[3] + e1 * dc];
+        old = true; a += da; c += dc; y = z;
+        if (Math.abs(a) > FAR || Math.abs(c) > FAR) return null;
+      }
+      return null;
+    }
+    /** 分散度 50 で、平均が t、回数が n になる { a, c } */
+    function pairBase(s, t, n, quick) {
+      const v = curve(s, t, quick);
+      if (!v) return null;
+      let i = 1;
+      while (i < v.length - 1 && (v[i - 1][2] - n) * (v[i][2] - n) > 0) i++;
+      if (v.length < 2) return { a: v[0][1], c: v[0][0] };
+      const [p, q] = [v[i - 1], v[i]], k = Math.min(1, Math.max(0, (n - p[2]) / (q[2] - p[2]))), from = { a: p[1] + (q[1] - p[1]) * k, c: p[0] + (q[0] - p[0]) * k };
+      return pairFor(s, 0, t, n, near, from) || from;
+    }
     /** 平均を保ったまま、b = 0 からばらつきが増え続ける（減り続ける）方向と、その終点 */
     function reach(s) {
-      const t = target(s), ends = cached(`${name}reach${t}${key(s)}`, () => {
-        let last = 0;      // 1つ前の a。次の答えは近くにある
-        const at = (b) => { const a = tiltFor(s, b, t, 1e-6 * (1 + Math.abs(t)), last); if (a === null) return null; last = a; return sdAt(s, a, b); };
-        const now = at(0), start = last, end = { up: 0, down: 0, sdUp: now, sdDown: now };
+      const t = target(s), n = turnsOf(s), ends = cached(`${name}reach${t}/${n}${key(s)}`, () => {
+        let last = n === null ? 0 : pairBase(s, t, n);      // 1つ前の答え（a、回数の指定があるときは { a, c }）。次の答えは近くにある
+        const path = [], rough = 1e-6 * (1 + Math.abs(t));      // 回数の指定があるとき、調べた [b, 答え]
+        const at = (b) => {
+          if (n !== null) { const x = last && pairFor(s, b, t, n, rough, last); if (!x) return null; last = x; path.push([b, x]); return sdAt(s, x.a, b, x.c); }
+          const a = tiltFor(s, b, t, rough, last); if (a === null) return null; last = a; return sdAt(s, a, b);
+        };
+        const now = at(0), start = last, end = { up: 0, down: 0, sdUp: now, sdDown: now, path };
         if (now === null) return end;
         for (const dir of [1, -1]) {
           const way = [[0, now]];      // ばらつきが同じ向きに変わり続けている間の [b, 標準偏差]
@@ -534,10 +622,21 @@
     function solve(s, quick) {
       const k = (s.spread - 50) / 50, ends = !k ? null : quick && known && known.key === key(s) ? known.ends : reach(s);
       const b = k ? Math.abs(k) * ends[k > 0 ? 'up' : 'down'] : 0;
+      if (turnsOf(s) !== null) return solvePair(s, b, ends, quick);
       if (!b && !Number.isFinite(s.avg)) return { a: 0, b: 0 };
       const t = target(s), a = tiltFor(s, b, t);
       if (a !== null) return { a, b };
       return { a: sweep(s, b).reduce((x, y) => (Math.abs(y[1] - t) < Math.abs(x[1] - t) ? y : x))[0], b };
+    }
+    /** 平均連チャン数の指定があるとき。調べてある答えのうち b が一番近いものから始める。両端が古くて届かないときは、届くところまでにする */
+    function solvePair(s, b, ends, quick) {
+      const t = target(s), n = turnsOf(s), path = ends ? ends.path : [], close = b && path.length ? path.reduce((x, y) => (Math.abs(y[0] - b) < Math.abs(x[0] - b) ? y : x))[1] : null;
+      const hit = close && pairFor(s, b, t, n, near, close);
+      if (hit) return { a: hit.a, b, c: hit.c };
+      let x = pairBase(s, t, n, quick), at = 0;
+      if (!x) return solve(Object.assign({}, s, { turns: null }), quick);
+      for (let i = 1, m = Math.ceil(Math.abs(b) / 0.2); i <= m; i++) { const y = pairFor(s, (b * i) / m, t, n, near, x); if (!y) break; x = y; at = (b * i) / m; }
+      return { a: x.a, b: at, c: x.c };
     }
     /** b に当たる分散度 */
     function spreadFor(s, b) {
@@ -546,15 +645,17 @@
     }
     /** 分散度を動かすと結果が変わるか */
     const works = (s) => { const r = reach(s); return r.sdUp - r.sdDown > 1e-3 * (r.sdUp + 0.01); };
-    /** 平均を範囲内に収め、元の配分と同じなら null（指定なし）に戻す */
-    function normalize(s) {
-      if (s.avg === null) return s;
-      const r = avgRange(s);
-      s.avg = Math.min(r.max, Math.max(r.min, s.avg));
-      if (s.spread === 50 && Math.abs(s.avg - avgAt(s, 0, 0)) < 1e-4) s.avg = null;
+    /** 平均と平均連チャン数を範囲内に収め、平均が元の配分と同じなら null（指定なし）に戻す */
+    function normalize(s, quick) {
+      if (s.avg !== null) {
+        const r = avgRange(s);
+        s.avg = Math.min(r.max, Math.max(r.min, s.avg));
+        if (s.spread === 50 && Math.abs(s.avg - avgAt(s, 0, 0)) < 1e-4) s.avg = null;
+      }
+      if (turnsOf(s) !== null) { const r = turnsRange(s, quick); s.turns = Math.min(r.max, Math.max(r.min, s.turns)); }
       return s;
     }
-    return { avgRange, solve, spreadFor, works, normalize };
+    return { avgRange, turnsRange, solve, spreadFor, works, normalize };
   }
 
   const oddsAt = (s, a, b) => { const o = {}; for (const key of keysFor(s.kakuhen)) o[key] = chances(s, key, a, b); return o; };
@@ -1140,7 +1241,7 @@
   const FLIP_JOY = { stop: 1, shield: 2, hot: 3, lose: 0, reverse: -1 };
   const flipJoy = (k) => (k in FLIP_JOY ? FLIP_JOY[k] : k[0] === '+' ? 1 + Math.log2(Number(k.slice(1)) + 1) / 2 : k[0] === 'x' ? 1 + Math.log2(Number(k.slice(1))) : 0.5);
   /** 勝負盤の各項目の出現率（合計1）。STOP は、固定していなくても下限より下げない */
-  const flipChances = (s, a, b) => tilted(flipItems(s), s.pins, flipJoy, a, b, { k: 'stop', p: FI.stop / 1000 });
+  const flipChances = (s, a, b, c) => tilted(flipItems(s), s.pins, flipJoy, a, b, { k: 'stop', p: FI.stop / 1000 }, c);
 
   /** 勝負盤のマスごとの行き先。項目の種類と上限だけで決まるので、使い回す。激アツは、激アツ盤の各マスに分けて持つ */
   const flipRoads = (ks, limit) => cached(`roads${limit}/${ks}`, () => {
@@ -1156,6 +1257,7 @@
   });
   /** M(P, 盾)：続けて最後まで回したときの平均。値が変わらなくなるまで繰り返して求める。
    *  end は終わり方ごとの値 { stop(P), reverse(P), max }（没収は0）。end.hot があれば、激アツに入った時点でその値になる。
+   *  end.count があれば、回すたびに 1、激アツに入ったらもう 1 を足す（回す回数の平均）。
    *  計算しても P が変わらないマスと、盾の有無の行き来は、式を変形して先にまとめる */
   function flipWalk(odds, limit, end) {
     const chance = (k) => sum(odds.filter((x) => x.k === k).map((x) => x.p)), pStop = chance('stop'), pRev = chance('reverse'), pLost = chance('lose') + pRev, pShield = chance('shield');
@@ -1166,7 +1268,7 @@
     const fixed = new Float64Array(limit), pay = new Float64Array(limit), rest = new Float64Array(limit);
     for (let P = 1; P < limit; P++) {
       A[P] = B[P] = end.stop(P);
-      fixed[P] = pStop * end.stop(P) + pHot;
+      fixed[P] = pStop * end.stop(P) + (end.count ? 1 + chance('hot') : pHot);
       pay[P] = pRev * end.reverse(P);
       rest[P] = 1;
       for (let e = from[P]; e < from[P + 1]; e++) if (to[e] === P) { rest[P] -= w[e]; w[e] = 0; }
@@ -1194,29 +1296,32 @@
     plus: () => ({ stop: () => 1, reverse: () => 0, max: 1 }),
     max: () => ({ stop: () => 0, reverse: () => 0, max: 1 }),
     hot: () => ({ stop: () => 0, reverse: () => 0, max: 0, hot: 1 }),
+    turns: () => ({ stop: () => 0, reverse: () => 0, max: 0, count: true }),
   };
   const flipMean = (odds, limit, what) => fromStart(flipWalk(odds, limit, FLIP_ENDS[what](limit)), limit);
-  const flipAvgAt = (s, a, b) => flipMean(flipChances(s, a, b), s.limit, 'avg');
+  const flipAvgAt = (s, a, b, c) => flipMean(flipChances(s, a, b, c), s.limit, 'avg');
+  /** 1ゲームで回す回数の平均。スタート盤の1回と、激アツ盤の1回も数える */
+  const flipTurnsAt = (s, a, b, c) => 1 + flipMean(flipChances(s, a, b, c), s.limit, 'turns');
   const deviation = (avg, sq) => Math.sqrt(Math.max(0, sq - avg * avg));
   const flipKey = (s) => JSON.stringify([s.items, s.pins, s.limit]);
   const flipTune = tuner({
-    name: 'flip', key: flipKey, near: 1e-9, fine: true, avgAt: flipAvgAt,
+    name: 'flip', key: flipKey, near: 1e-9, fine: true, avgAt: flipAvgAt, turnsAt: flipTurnsAt,
     rises: (s) => !s.pins.length, grid: (s) => (s.pins.length ? GRID : [-TC.tilt, TC.tilt]),      // 固定した項目がなければ、両端だけで範囲がわかる
-    sdAt: (s, a, b) => { const o = flipChances(s, a, b); return deviation(flipMean(o, s.limit, 'avg'), flipMean(o, s.limit, 'sq')); },
+    sdAt: (s, a, b, c) => { const o = flipChances(s, a, b, c); return deviation(flipMean(o, s.limit, 'avg'), flipMean(o, s.limit, 'sq')); },
   });
   /** 今の設定の、勝負盤の出現率と成績（基準の何倍か）。quick はスライダーを動かしている間の表示用 */
   function flipStats(s, quick) {
     const run = () => {
-      const x = flipTune.solve(s, quick), odds = flipChances(s, x.a, x.b), r = { odds };
+      const x = flipTune.solve(s, quick), odds = flipChances(s, x.a, x.b, x.c), r = { odds };
       for (const k of Object.keys(FLIP_ENDS)) r[k] = flipMean(odds, s.limit, k);
-      return Object.assign(r, { sd: deviation(r.avg, r.sq) });
+      return Object.assign(r, { sd: deviation(r.avg, r.sq), turns: 1 + r.turns });
     };
-    return quick ? run() : cached(`fstats${s.avg}/${s.spread}${flipKey(s)}`, run);
+    return quick ? run() : cached(`fstats${s.avg}/${s.spread}/${s.turns}${flipKey(s)}`, run);
   }
   /** 勝負盤。約6%ごとに1マスへ分けて散らす。同じ項目が必ず隣り合うほど多くは分けない */
-  const flipBoard = (s) => cached(`fboard${s.avg}/${s.spread}${flipKey(s)}`, () => {
+  const flipBoard = (s) => cached(`fboard${s.avg}/${s.spread}/${s.turns}${flipKey(s)}`, () => {
     const x = flipTune.solve(s);
-    return layCells(flipChances(s, x.a, x.b), (units) => {
+    return layCells(flipChances(s, x.a, x.b, x.c), (units) => {
       const n = units.map((u) => Math.min(FC.split.max, Math.max(1, Math.round((u * 100) / FULL / FC.split.per))));
       return n.map((c) => Math.min(c, sum(n) - c));
     }, null, true);
@@ -1356,19 +1461,20 @@
     const g = save.flip.game;
     return withFlip(save, { settings: s, game: flipOn(g) || g.finished ? g : Object.assign(newFlipGame(s, g.rotation, g), { id: g.id }) });
   }
-  /** 変更を当てた設定。分散度だけを変えたときは、今の平均値を保つ。items: null で、項目と固定を標準に戻す */
-  function flipSettings(was, patch) {
+  /** 変更を当てた設定。平均値・分散度・平均連チャン数（turns。null は自動）は、1つを変えてもほかの指定値を保つ。items: null で、項目と固定を標準に戻す */
+  function flipSettings(was, patch, quick) {
     const s = Object.assign({}, was);
     if (patch.base !== undefined && clampBase(patch.base) !== null) s.base = clampBase(patch.base);
     if (FC.limits.includes(patch.limit)) s.limit = patch.limit;
     if (FLIP_PAY.includes(patch.pay)) s.pay = patch.pay;
     if (patch.items === null) { s.items = null; s.pins = []; }
     if (patch.avg === null || Number.isFinite(patch.avg)) s.avg = patch.avg;
+    if (patch.turns === null || Number.isFinite(patch.turns)) s.turns = patch.turns;
     if (clampSpread(patch.spread) !== null) {
       s.spread = clampSpread(patch.spread);
       if (patch.avg === undefined && s.avg === null) s.avg = flipAvgAt(s, 0, 0);
     }
-    return flipTune.normalize(s);
+    return flipTune.normalize(s, quick);
   }
   /** 設定の変更。ゲームの途中は変えられない */
   const changeFlip = (save, patch) => (flipOn(save.flip.game) ? save : withFlipSettings(save, flipSettings(save.flip.settings, patch)));
@@ -1381,13 +1487,16 @@
     const r = editItems(op, flipItems(s), s.pins, {
       can: flipCan, max: FI.max, added: FI.added, least: flipLeast, order: FLIP_ORDER,
       rename: (k, to) => (/^[-+x/]/.test(k) && flipCan(k[0] + to) ? k[0] + to : null),
-      now: (k) => flipChances(s, now.a, now.b).find((x) => x.k === k).p,
+      now: (k) => flipChances(s, now.a, now.b, now.c).find((x) => x.k === k).p,
     });
     if (r.error) return { save, error: r.error };
     if (r.changed) s.items = r.items;
     s.pins = r.pins;
-    // 出現率を打ち込んだときは、ほかの項目の比を保ち、平均値のほうを合わせる
-    if (op.type === 'chance' && s.avg !== null) s.avg = flipAvgAt(s, now.a, now.b);
+    // 出現率を打ち込んだときは、ほかの項目の比を保ち、平均値と平均連チャン数のほうを合わせる
+    if (op.type === 'chance') {
+      if (s.avg !== null || s.turns !== null) s.avg = flipAvgAt(s, now.a, now.b, now.c);
+      if (s.turns !== null) s.turns = flipTurnsAt(s, now.a, now.b, now.c);
+    }
     flipTune.normalize(s);
     if (now.b && (op.type === 'chance' || op.type === 'pin')) s.spread = flipTune.spreadFor(s, now.b);
     return { save: withFlipSettings(save, s), error: null };
@@ -1440,6 +1549,7 @@
     if (list0(s.pins)) F.settings.pins = trimPins(flipItems(F.settings).map((x) => x.k), copy(s.pins), flipLeast);
     if (clampSpread(s.spread) !== null) F.settings.spread = clampSpread(s.spread);
     if (typeof s.avg === 'number' && Number.isFinite(s.avg)) F.settings.avg = s.avg;
+    if (typeof s.turns === 'number' && Number.isFinite(s.turns)) F.settings.turns = s.turns;
     flipTune.normalize(F.settings);
     const list = Array.isArray(r.people) ? r.people : [], now = list.filter((x) => x && !x.out).length;
     const ok = list.every((x, i) => x && int(x.id) && x.id > 0 && typeof x.name === 'string' && x.name && cleanName(x.name) === x.name && int(x.sum) && typeof x.out === 'boolean'
@@ -1721,7 +1831,7 @@
     BRANCHES, splitOf, branchAt, showTable, showOf, drawSlip, randomSpot, waitsTap, cellGeo, pointerAt, analyze, rewardStats, outlook, totalIf, avgRange, editChain, editSplit,
     stopAngle, indexAt, spinEnd, spinEase, newGame, inProgress, applyCell, themeOf, expectedValue,
     rateTable, rateMeanRange, stepOf, changeRate, editRate, beginRate, commitRate, clearRate,
-    flipTable, flipCell, flipStep, flipRisk, flipStats, flipRange: flipTune.avgRange, flipSpreads: flipTune.works, flipOutlook, flipPayers, flipAsk, payFlip, flipCan, flipLeast, flipLevel, flipOn, pickFlip, beginFlip, commitFlip, clearFlip, undoFlip, resetFlip, flipSettings, changeFlip, editFlip, editFight, FLIP_ORDER,
+    flipTable, flipCell, flipStep, flipRisk, flipStats, flipRange: flipTune.avgRange, flipSpreads: flipTune.works, flipTurnsRange: flipTune.turnsRange, flipOutlook, flipPayers, flipAsk, payFlip, flipCan, flipLeast, flipLevel, flipOn, pickFlip, beginFlip, commitFlip, clearFlip, undoFlip, resetFlip, flipSettings, changeFlip, editFlip, editFight, FLIP_ORDER,
     newSave, sanitize, beginSpin, commitSpin, nextGame, changeSettings, resetRecords, clampBase,
   };
 });

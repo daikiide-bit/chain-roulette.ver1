@@ -14,6 +14,7 @@
 |---|---|
 | `logic.js` | 抽選と計算。配分の設定は先頭の `CONFIG`（フリップの勝負盤の標準の配分は `CONFIG.flip.fight`、スタート盤と激アツ盤は `CONFIG.flip.wheels`） |
 | `app.js` / `style.css` | 画面と演出 |
+| `skin.js` | デザインテーマの色・模様・音色の表。CSS の変数と、演出の色（`app.js` が読む）をここから作る |
 | `sw.js` / `manifest.webmanifest` / `icons/` | ホーム画面への追加とオフライン |
 | `logic.test.js` | テスト |
 

@@ -7,6 +7,7 @@
 
   /* アップデート履歴（新しい順）。更新したら、先頭に [日付, 見出し, 内容] を足す。見出しはホームに出るので12文字くらいまで */
   const UPDATES = [
+    ['2027/1/2', '高速再生とデザイン', ['SPINの右に「▶︎▶︎」を追加。オンの間は自動で回り、回転と演出が短くなる。途中でいつでも切り替えられる', 'フリップの設定に「平均連チャン数」を追加', '設定にデザインを追加。深海司令室・重機ドック・ネオン街・漆と金箔と、3色を選べるカスタム']],
     ['2027/1/2', '払う人を選べるように', ['フリップで、点数を払う人を毎回選べる（前回の参加者を最初から選択）', '選ばずに回せる「総取りモード」を追加。ほかの全員が払う', '回す人と払う人を盤の上に表示。結果と履歴にも払う人を表示', '連チャンの結果画面から、1回のタップでフリップへ移れる']],
     ['2027/1/2', 'フリップをSTOP制に', ['「受け取る」ボタンをなくし、勝負盤のSTOPで終わる形に変更', '勝負盤の平均値・分散度・項目・出現率を設定で変更できる', '自動再スピンをフリップでも使える', 'SPINボタンに「今の期待値」を表示']],
     ['2027/1/1', 'フリップを追加', ['ポーカーのフリップで勝った人が回し、負けた人が点数を払うルーレット', '「受け取る」か「もう1回」を選びながら、獲得予定を増やす', '2〜10人の収支表、直前の1ゲームの取り消し', 'レートで決まった金額を、フリップの基準ポイントに使える']],
@@ -22,12 +23,17 @@
   ];
   const L = window.RouletteLogic;
   const $ = (id) => document.getElementById(id);
+  const Skin = window.RouletteSkin;
+  let TINT = Skin.fx;      // 今のデザインの、演出の色
   const DEBUG = new URLSearchParams(location.search).get('debug') === '1';
   // デバッグ中は保存先ごと分けて、通常の履歴・記録・進行中ゲームに触れないようにする
   const STORE_KEY = DEBUG ? 'chain-roulette.debug' : 'chain-roulette';
   // ホーム画面のアイコンから、アプリとして開いているか
   const APP = window.top === window && (navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches);
   const SPIN_TIME = 4, SPIN_TIME_SHORT = 2.6, SHORT_RATE = 1.9;
+  /* 高速再生。spin: 回転の秒数、show: ふつうの演出の倍率、big: 見せ場（BIG）の倍率、wait: 次のスピンまでの秒数 */
+  const FAST = { spin: 1.2, show: 4, big: 2.5, wait: 0.15 };
+  const BIG = ['branch', 'kakuhenEntry', 'superEntry', 'flHot', 'complete', 'flMax'];
 
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const fmt = (n) => Math.abs(n).toLocaleString('ja-JP');
@@ -127,10 +133,44 @@
     const dt = lastTs ? Math.min(0.1, (ts - lastTs) / 1000) : 0;
     lastTs = ts;
     for (const t of [...tasks]) if (tasks.has(t)) t(dt);
-    const busy = FX.tick(dt);
+    const busy = FX.tick(dt, dt * warp());
+    if (fast) retime();
     rafId = tasks.size || busy ? requestAnimationFrame(frame) : 0;
   }
   function addTask(fn) { tasks.add(fn); wake(); return fn; }
+
+  /* ---- 高速再生 ----
+   * 変えるのは「1コマで進める時間の量」だけ。回転の終点・回転数・抽選の結果には触れない。
+   * 毎コマ warp() を読むので、途中で切り替えても位置は飛ばず、速さだけが変わる。保存はしない（再読込でオフに戻る） */
+  let fast = false, pace = FAST.show;      // pace: いま動いている回転・演出を、高速のときに進める倍率
+  const warp = () => (fast && phase !== 'result' ? pace : 1);
+  /** CSS と motion の動きも同じ速さにする。くり返す動き（電球や点滅）は、ちらつかないように元の速さのまま */
+  function retime() {
+    if (!document.getAnimations) return;
+    const r = warp();
+    for (const m of document.getAnimations()) {
+      const e = m.effect, el = e && e.target;
+      if (m.playbackRate !== r && el && el.closest('#app, #fxText, #dim') && e.getComputedTiming().iterations !== Infinity) m.playbackRate = r;
+    }
+  }
+  /** ボタンを SPIN の右の空きに重ねる。画面の揺れ（#app の transform）には影響されない */
+  const fastBox = { x: 0, y: 0 };      // 演出の文字と盤を置くときに、ここへ重ならないようにする
+  function placeFast() {
+    const s = $('fastSlot'), app = $('app'), b = $('fast');
+    fastBox.x = app.offsetLeft + s.offsetLeft; fastBox.y = app.offsetTop + s.offsetTop;
+    Object.assign(b.style, { left: `${fastBox.x}px`, top: `${fastBox.y}px`, width: `${s.offsetWidth}px`, height: `${s.offsetHeight}px` });
+  }
+  function setFast(on) {
+    fast = on;
+    $('fast').setAttribute('aria-pressed', on);
+    retime();
+    if (phase !== 'idle') return;      // 回転中と演出中は、速さだけが変わる
+    if (!on) { if (!save.settings.auto) stopAuto(); return; }
+    // 待っているときは、その場で回し始める。レートは1回で終わるので、速さだけを変える
+    if (view === 'rate' || modalOpen() || flipStep()) return;
+    readyAt = 0;
+    startSpin();
+  }
 
   /* ================================================================
    * 音（Web Audio で合成）
@@ -138,6 +178,11 @@
   const SFX = (() => {
     let ac = null, comp = null, bus = null, noiseBuf = null;
     const live = () => ac && ac.state === 'running' && save.settings.sound;
+    /** 回転音・決定音・当たりの音だけ、デザインに合わせて音色を変える（長さとタイミングは変えない）。v: skin.js の voice */
+    let v = null;
+    const voiced = (fn) => (...a) => { v = Skin.voice; try { fn(...a); } finally { v = null; } };
+    /** 高速中は、音も演出と同じ割合で短くする（次のスピンに重ならないように） */
+    const brief = (sec) => (fast ? Math.max(sec / warp(), Math.min(sec, 0.05)) : sec);
 
     function unlock() {
       if (!save.settings.sound) return;
@@ -178,21 +223,30 @@
     function tone(f, dur, o) {
       if (!live()) return;
       o = Object.assign({ type: 'sine', vol: 0.3, at: 0, attack: 0.005 }, o);
-      const t = ac.currentTime + o.at, osc = ac.createOscillator();
-      osc.type = o.type;
-      osc.frequency.setValueAtTime(f, t);
-      if (o.to) osc.frequency.exponentialRampToValueAtTime(o.to, t + dur);
-      osc.connect(env(o.vol, o.at, dur, o.attack));
-      osc.start(t); osc.stop(t + dur + 0.05);
+      if (fast) { dur = brief(dur); o.at /= warp(); o.attack /= warp(); }
+      const play = (type, k, vol, len) => {
+        const t = ac.currentTime + o.at, osc = ac.createOscillator();
+        osc.type = type;
+        osc.frequency.setValueAtTime(f * k, t);
+        if (o.to) osc.frequency.exponentialRampToValueAtTime(o.to * k, t + dur);
+        osc.connect(env(vol, o.at, len, o.attack));
+        osc.start(t); osc.stop(t + len + 0.05);
+      };
+      if (!v) { play(o.type, 1, o.vol, dur); return; }
+      const [type, k] = v.wave[o.type];
+      play(type, v.pitch, o.vol * k, dur);
+      if (o.vol > 0.06) play(v.over[0], v.pitch * v.over[1], o.vol * v.over[2], dur * v.over[3]);      // 重ねる倍音
     }
     function noise(dur, o) {
       if (!live()) return;
       o = Object.assign({ type: 'bandpass', f: 1000, q: 1, vol: 0.3, at: 0, attack: 0.004 }, o);
+      if (fast) { dur = brief(dur); o.at /= warp(); o.attack /= warp(); }
       const t = ac.currentTime + o.at, src = ac.createBufferSource(), fl = ac.createBiquadFilter();
       src.buffer = noiseBuf;
+      const k = v ? v.air : 1;
       fl.type = o.type; fl.Q.value = o.q;
-      fl.frequency.setValueAtTime(o.f, t);
-      if (o.to) fl.frequency.exponentialRampToValueAtTime(o.to, t + dur);
+      fl.frequency.setValueAtTime(o.f * k, t);
+      if (o.to) fl.frequency.exponentialRampToValueAtTime(o.to * k, t + dur);
       src.connect(fl); fl.connect(env(o.vol, o.at, dur, o.attack));
       src.start(t, Math.random()); src.stop(t + dur + 0.05);
     }
@@ -206,11 +260,11 @@
       if (p) p.then(() => { if (live() && performance.now() - born < 400) fn(); }).catch(() => {});
     }
 
-    return {
+    const kit = {
       unlock, silence, resume, suspend,
       tick(slow) { noise(0.03, { type: 'highpass', f: 2600, vol: 0.22 + slow * 0.2 }); tone(1500, 0.035, { type: 'square', to: 700, vol: 0.07 + slow * 0.09 }); },
       // 最初のタップでは、音の有効化が終わるのを待ってから鳴らす
-      start() { ready(() => { noise(0.7, { f: 300, to: 2600, q: 0.8, vol: 0.28, attack: 0.15 }); tone(150, 0.4, { type: 'triangle', to: 420, vol: 0.2 }); }); },
+      start() { ready(voiced(() => { noise(0.7, { f: 300, to: 2600, q: 0.8, vol: 0.28, attack: 0.15 }); tone(150, 0.4, { type: 'triangle', to: 420, vol: 0.2 }); })); },
       tension(d) { tone(49, d, { to: 65, vol: 0.34, attack: d * 0.8 }); tone(98, d, { type: 'triangle', to: 131, vol: 0.09, attack: d * 0.85 }); noise(d, { f: 500, to: 1500, q: 0.7, vol: 0.05, attack: d * 0.9 }); },
       // 釘に当たる音、皿を転がる音、確定告知だけの音
       pin(i) { tone(2300 + i * 260, 0.16, { vol: 0.16 }); tone(3650 + i * 310, 0.09, { type: 'triangle', vol: 0.09 }); noise(0.02, { type: 'highpass', f: 5000, vol: 0.14 }); },
@@ -242,11 +296,14 @@
       count(u) { tone(900 + u * 900, 0.03, { type: 'square', vol: 0.04 }); },
       lose(p) { tone(233, 1.1, { type: 'sawtooth', to: 55, vol: 0.2 + p * 0.02 }); tone(247, 1.1, { type: 'sawtooth', to: 52, vol: 0.16 }); tone(60, 1.3, { to: 28, vol: 0.6 }); },
     };
+    for (const k of ['tick', 'chain', 'fanfare', 'shimmer', 'win', 'premium', 'coin', 'shield']) kit[k] = voiced(kit[k]);
+    return kit;
   })();
 
   function vibrate(pattern) {
     if (!save.settings.vibrate || !navigator.vibrate) return;
     if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;   // 未操作では許可されない
+    if (fast && pattern) pattern = [].concat(pattern).map((ms) => Math.max(8, Math.round(ms / warp())));
     try { navigator.vibrate(pattern); } catch (e) { /* 非対応端末では何もしない */ }
   }
 
@@ -342,8 +399,8 @@
     }
     function face(type, half) {
       const c = typeof type === 'object' ? type : cellOf(type), d = sector(half);
-      return `<path d="${d}" fill="url(#${c.fill})" stroke="#1a1206" stroke-width="3"/>`
-        + `<path d="${d}" fill="none" stroke="#ffe7a3" stroke-opacity=".75" stroke-width="1"/>`
+      return `<path d="${d}" fill="url(#${c.fill})" stroke="var(--cell-line)" stroke-width="3"/>`
+        + `<path d="${d}" fill="none" stroke="var(--cell-hi)" stroke-opacity=".75" stroke-width="1"/>`
         + label(c, half);
     }
     const geo = (i) => L.cellGeo(i, weights);
@@ -434,10 +491,10 @@
   });
 
   /** 超確変の回る虹。256px の絵を拡大して回すので、大きな面を持たずに済む */
-  (function paintSuper() {
+  function paintSuper() {
     const cx = $('bgSuper').getContext('2d'), n = 360;
-    const cs = [[194, 39, 83], [197, 112, 28], [183, 162, 29], [34, 163, 92], [31, 143, 196], [90, 69, 214], [178, 52, 180], [194, 39, 83]];
-    cx.translate(128, 128);
+    const cs = [...TINT.superBg, TINT.superBg[0]].map((c) => [1, 3, 5].map((i) => parseInt(c.substr(i, 2), 16)));
+    cx.setTransform(1, 0, 0, 1, 128, 128); cx.clearRect(-128, -128, 256, 256);
     for (let i = 0; i < n; i++) {
       const u = (i / n) * 7, k = Math.floor(u), c = cs[k].map((v, j) => Math.round(v + (cs[k + 1][j] - v) * (u - k)));
       const a = (i / n) * 6.2832 - 1.5708, b = a + 0.035;      // 少し重ねて継ぎ目を消す
@@ -445,17 +502,43 @@
       cx.beginPath(); cx.moveTo(0, 0); cx.lineTo(Math.cos(a) * 190, Math.sin(a) * 190); cx.lineTo(Math.cos(b) * 190, Math.sin(b) * 190); cx.fill();
     }
     const g = cx.createRadialGradient(0, 0, 0, 0, 0, 108);
-    g.addColorStop(0, 'rgba(5,5,16,.15)'); g.addColorStop(1, 'rgba(5,5,16,.82)');
+    const veil = Skin.light ? '255,255,255' : '5,5,16';
+    g.addColorStop(0, `rgba(${veil},.15)`); g.addColorStop(1, `rgba(${veil},.82)`);
     cx.fillStyle = g; cx.fillRect(-128, -128, 256, 256);
-  })();
+  }
+  paintSuper();
+
+  /* ================================================================
+   * デザインの切り替え（色の表と保存は skin.js）
+   * 色の変数と、演出の色の表を差し替えるだけ。盤の線・止まる位置・時間には触れないので、回転中や演出中でも変えられる
+   * ================================================================ */
+  function useSkin() {
+    TINT = Skin.fx;
+    paintSuper();
+    renderSkins();
+  }
+  function renderSkins() {
+    if ($('settingsModal').hidden) return;
+    const list = $('skinList'), look = ['bg-chain', 'art', 'ring', 'ring-cut', 'gold', 'fr-a', 'fr-b', 'fr-c', 'hub-star', 'spin-bg'];
+    if (!list.children.length) list.innerHTML = Skin.list.map((x) => `<button type="button" data-id="${x.id}"><i class="sw"><i></i><b></b></i><span>${x.name}</span></button>`).join('');
+    for (const b of list.children) {
+      const { id } = b.dataset, sw = b.firstElementChild, key = id === 'custom' ? Object.values(Skin.custom).join() : id;
+      b.setAttribute('aria-pressed', String(id === Skin.id));
+      if (sw.dataset.key === key) continue;
+      const c = Skin.sample(id);
+      sw.dataset.key = key;
+      for (const n of look) sw.style.setProperty(`--${n}`, c[n] || 'none');
+    }
+    $('skinCustom').hidden = Skin.id !== 'custom';
+    for (const el of $('skinCustom').querySelectorAll('input')) if (el !== document.activeElement || Skin.id !== 'custom') el.value = Skin.custom[el.dataset.c];
+  }
 
   /* ================================================================
    * Canvas 効果
    * ================================================================ */
-  const GOLD = ['#ffd24a', '#fff1b5', '#ffab1f'], PURPLE = ['#c56bff', '#f1d3ff', '#8a2cff'],
-    RAINBOW = ['#ff4d79', '#ff9d3c', '#ffe95c', '#4fe38a', '#48c4ff', '#8d74ff', '#f56bf0'],
-    FIRE = ['#ffcf3a', '#ff7a14', '#ff3b00'], BLUE = ['#9fdcff', '#4a9dff', '#ffffff'],
-    PLAT = ['#ffffff', '#fff3cf', '#e6dcc0'], GREEN = ['#5af09a', '#d3ffe2', '#ffe37a'], RED = ['#ff4055', '#ff8a93', '#a30018'];
+  // 演出の光と粒子の色。デザインに合わせて変わるものは TINT（skin.js の表）から読む。下の3つは意味のある色なので変えない
+  const RAINBOW = ['#ff4d79', '#ff9d3c', '#ffe95c', '#4fe38a', '#48c4ff', '#8d74ff', '#f56bf0'],      // 期待度「虹」
+    GREEN = ['#5af09a', '#d3ffe2', '#ffe37a'], RED = ['#ff4055', '#ff8a93', '#a30018'];
 
   const FX = (() => {
     const cv = $('fx'), cx = cv.getContext('2d');
@@ -480,7 +563,7 @@
       }
       return glows[color];
     }
-    const quota = (n) => Math.min(Math.round(n * (reduced.matches ? 0.3 : 1)), MAX - parts.length);
+    const quota = (n) => Math.min(Math.round(n * (reduced.matches ? 0.3 : 1) * (fast ? 0.4 : 1)), MAX - parts.length);
     function part(p) { parts.push(p); }
 
     function burst(o) {
@@ -632,7 +715,7 @@
       ring(o[0], o[1], '#ff5367', 160, 0.5, 14);
     }
 
-    /** 点滅は最大でも約2.2回/秒に制限する */
+    /** 点滅は最大でも約2.2回/秒に制限する。now は実際の時間なので、高速再生でも変わらない */
     function flash(color, a, dur) {
       if (reduced.matches || now - lastFlash < 0.45) return;
       lastFlash = now;
@@ -640,7 +723,7 @@
       let t = 0;
       el.style.background = color; el.style.opacity = max;
       const task = addTask((dt) => {
-        t += dt / (dur || 0.4);
+        t += (dt * warp()) / (dur || 0.4);
         el.style.opacity = max * Math.pow(1 - clamp01(t), 2);
         if (t >= 1) tasks.delete(task);
       });
@@ -648,7 +731,7 @@
     /** 揺れを、演出の画面にも伝える */
     let extra = null;
     function also(el) { if (extra) extra.style.transform = ''; extra = el; }
-    function shake(a) { if (!reduced.matches) { shakeAmp = Math.max(shakeAmp, a); wake(); } }
+    function shake(a) { if (!reduced.matches) { shakeAmp = Math.max(shakeAmp, fast ? a * 0.45 : a); wake(); } }
 
     /** 連チャンテーマごとの常時効果（ルーレット外周の炎など） */
     function ambient(dt) {
@@ -660,9 +743,9 @@
       const c = wheel.center();
       for (let k = Math.min(12, Math.floor(ambT / step)); k > 0; k--) {
         const a = rnd(0, 6.283), R = c.r * 0.985, x = c.x + Math.cos(a) * R, y = c.y + Math.sin(a) * R;
-        if (th === 'fire' && parts.length < MAX - 150) part({ k: 0, x, y, vx: Math.cos(a) * 14 + rnd(-10, 10), vy: Math.sin(a) * 10 - rnd(50, 120), g: -70, drag: 0.8, s: rnd(26, 56), t: 0, life: rnd(0.35, 0.75), c: pick(FIRE) });
-        if (th === 'kiwami' && parts.length < MAX - 150) part({ k: 0, x: c.x + Math.cos(a) * R * rnd(0.98, 1.2), y: c.y + Math.sin(a) * R * rnd(0.98, 1.2), vx: 0, vy: rnd(-40, -12), g: 0, drag: 0.5, s: rnd(6, 20), t: 0, life: rnd(0.5, 1.2), c: pick(PLAT) });
-        if (th === 'thunder') { const b = a + rnd(0.5, 0.9); bolt(x, y, c.x + Math.cos(b) * R, c.y + Math.sin(b) * R, '#59b4ff'); }
+        if (th === 'fire' && parts.length < MAX - 150) part({ k: 0, x, y, vx: Math.cos(a) * 14 + rnd(-10, 10), vy: Math.sin(a) * 10 - rnd(50, 120), g: -70, drag: 0.8, s: rnd(26, 56), t: 0, life: rnd(0.35, 0.75), c: pick(TINT.fire) });
+        if (th === 'kiwami' && parts.length < MAX - 150) part({ k: 0, x: c.x + Math.cos(a) * R * rnd(0.98, 1.2), y: c.y + Math.sin(a) * R * rnd(0.98, 1.2), vx: 0, vy: rnd(-40, -12), g: 0, drag: 0.5, s: rnd(6, 20), t: 0, life: rnd(0.5, 1.2), c: pick(TINT.plat) });
+        if (th === 'thunder') { const b = a + rnd(0.5, 0.9); bolt(x, y, c.x + Math.cos(b) * R, c.y + Math.sin(b) * R, TINT.bolt2); }
       }
       ambT = 0;
       return true;
@@ -686,11 +769,12 @@
       slow = 0;
     }
 
-    function tick(dt) {
-      now += dt;
+    /** real: 実際に過ぎた時間、dt: 絵を進める時間（高速再生では長くなる） */
+    function tick(real, dt) {
+      now += real;
       if (paused) return false;
-      if (parts.length > 60 && dt > 0.024) slow++;
-      const amb = !quiet && ambient(dt);
+      if (parts.length > 60 && real > 0.024) slow++;
+      const amb = !quiet && ambient(real);
       if (shakeAmp > 0) {
         shakeAmp *= Math.exp(-5.2 * dt);
         if (shakeAmp < 0.4) shakeAmp = 0;
@@ -791,9 +875,10 @@
 
   /** SPIN ボタン：押せるかどうか・文字・今の期待値。フリップでは、払う人が決まるまで押せない */
   function renderTurn() {
+    placeFast();
     const g = save.game, flip = view === 'flip';
     $('spin').disabled = phase !== 'idle' || (flip && !save.flip.game.finished && !flipPay().length);
-    $('spinLabel').textContent = phase === 'spinning' ? '回転中' : flip ? flipLabel() : view === 'rate' ? 'レートを決める' : phase === 'idle' && g.chain > 0 && !g.finished ? 'もう一回!' : 'SPIN';
+    setNum('spinLabel', phase === 'spinning' ? '回転中' : flip ? flipLabel() : view === 'rate' ? 'レートを決める' : phase === 'idle' && g.chain > 0 && !g.finished ? 'もう一回!' : 'SPIN');
     renderHope();
   }
   function renderChrome() {
@@ -1062,7 +1147,7 @@
   const flipTint = (k) => { const c = flipColor(k)[0]; return FLIP_TINT[k] || FLIP_TINT[k[0]] || (c === 'cSuper' ? RATE_RAINBOW : c === 'cDouble' ? '#f7b51d' : RATE_COLORS[Number(c.slice(5))][1]); };
   const FLIP_CHIP = { stop: 'b-stop', lose: 'b-flose', reverse: 'b-reverse', shield: 'b-fshield', hot: 'b-fhot' };
   let spreadTimer = 0;
-  /** 平均値・分散度・勝負盤の項目。quick はスライダーを動かしている間で、分散度の両端を調べ直さない */
+  /** 平均値・平均連チャン数・分散度・勝負盤の項目。quick はスライダーを動かしている間で、分散度の両端を調べ直さない */
   function renderFlipTune(s, quick) {
     const a = L.flipStats(s, quick), r = L.flipRange(s), avg = points(a.avg, s.base), stuck = r.max - r.min < 1e-6, n = a.odds.length, max = L.CONFIG.flip.item.max;
     if (document.activeElement !== $('flAvg')) $('flAvg').value = avg;
@@ -1072,11 +1157,22 @@
     $('flAvgTimes').textContent = `基準の${minus2(a.avg)}倍`;
     $('flAvgMin').textContent = signed(points(r.min, s.base));
     $('flAvgMax').textContent = signed(points(r.max, s.base));
+    // 平均連チャン数。「自動」のときは、今の回数を表示するだけ
+    const tr = L.flipTurnsRange(s, quick), turns = a.turns.toFixed(2), fixed = tr.max - tr.min < 1e-6, auto = s.turns === null;
+    if (document.activeElement !== $('flTurns')) $('flTurns').value = turns;
+    $('flTurnsRange').disabled = $('flTurns').disabled = $('flTurnsAuto').disabled = fixed && auto;
+    $('flTurnsRange').value = fixed ? 500 : Math.round(1000 * clamp01((a.turns - tr.min) / (tr.max - tr.min)));
+    $('flTurnsRange').setAttribute('aria-valuetext', `${turns}回${auto ? '（自動）' : ''}`);
+    $('flTurnsNow').textContent = auto ? `自動で${turns}回` : `${turns}回に指定`;
+    $('flTurnsAuto').setAttribute('aria-pressed', auto);
+    $('flTurnsMin').textContent = `${tr.min.toFixed(2)}回`;
+    $('flTurnsMax').textContent = `${tr.max.toFixed(2)}回`;
+    $('flTurnsStuck').hidden = !fixed;
     $('flSpread').value = s.spread;
     $('flSpreadOut').textContent = Math.round(s.spread);
     clearTimeout(spreadTimer);
     if (!quick) spreadTimer = setTimeout(() => { const ok = L.flipSpreads(s); $('flSpread').disabled = !ok; $('flStuck').hidden = ok; }, 280);      // 開く動きや操作の邪魔をしない
-    $('flTuneReset').disabled = s.avg === null && s.spread === 50 && !s.items && !s.pins.length;
+    $('flTuneReset').disabled = s.avg === null && s.spread === 50 && auto && !s.items && !s.pins.length;
     $('flStPlus').textContent = pct(a.plus);
     $('flStSd').innerHTML = `±${fmt(points(a.sd, s.base))}<small>基準の${minus2(a.sd)}倍</small>`;
     $('flStHot').textContent = `${(a.hot * 100).toFixed(2)}%`;
@@ -1332,8 +1428,17 @@
       const b = document.createElement('div'); b.className = 'big'; b.textContent = big; d.append(b);
       if (small && small.length) { const s = document.createElement('div'); s.className = 'sm'; for (const t of small) { const e = document.createElement('span'); e.textContent = t; s.append(e); } d.append(s); }
       layer.append(d);
-      const k = (layer.clientWidth * 0.96) / b.offsetWidth;      // 1行に入らないときだけ小さくする
-      if (k < 1) b.style.fontSize = `${parseFloat(getComputedStyle(b).fontSize) * k}px`;
+      // 1行に入らないときだけ小さくし、高速再生のボタンにかかるときだけ左へずらす
+      const W = layer.clientWidth, room = fastBox.x - 8 - W * 0.02;
+      let wide = 0;
+      for (const x of d.children) {
+        x.style.width = 'max-content';
+        const k = room / x.offsetWidth;
+        if (k < 1) x.style.fontSize = `${parseFloat(getComputedStyle(x).fontSize) * k * 0.99}px`;
+        wide = Math.max(wide, x.offsetWidth);
+      }
+      const over = (W + wide) / 2 - (fastBox.x - 8);
+      if (over > 0) d.style.paddingRight = `${over * 2}px`;
       return d;
     },
     cutin() { const d = document.createElement('div'); d.className = 'cutin'; layer.append(d); },
@@ -1341,7 +1446,8 @@
       const d = this.title([t], cls, [Math.min(15, fitSize(t, 15) * 0.86)]);
       d.className = 'callout';
       document.body.classList.remove('fx-title');
-      setTimeout(() => d.remove(), 950);
+      let sec = 0;
+      const task = addTask((dt) => { sec += dt * warp(); if (sec >= 0.95) { tasks.delete(task); d.remove(); } });
     },
     clear() { layer.textContent = ''; document.body.classList.remove('fx-title', 'fx-up', 'fx-crack'); },
   };
@@ -1382,7 +1488,8 @@
   function play(name, c, lead) {
     FX.adapt();
     return new Promise((done) => {
-      const cues = [], spans = [], rate = save.settings.short ? SHORT_RATE : 1;
+      const cues = [], spans = [];
+      pace = BIG.includes(name) ? FAST.big : FAST.show;
       let t = lead || 0, over = false;
       let hold = null;       // タップを待つ所。sec で時間を止めて fn を毎回呼ぶ。タップするか fn が true を返すと、続きが流れる
       const safe = (fn, a) => { try { fn(a); } catch (e) { console.error(`演出 ${name}`, e); } };
@@ -1399,16 +1506,18 @@
       safe(() => { total = EFFECTS[name](c, at, during, (sec, fn, o) => { hold = Object.assign({ sec, fn, held: 0, label: 'タップで止める', guard: 250 }, o); }, more) || 0; });
 
       const task = addTask((dt) => {
-        t += dt * rate;
+        const step = dt * (fast ? pace : save.settings.short ? SHORT_RATE : 1);      // 速さは毎コマ読む
+        t += step;
         if (hold && t >= hold.sec) {
           t = hold.sec;
           if (!hold.held) { $('skip').classList.add('stop'); $('skip').setAttribute('aria-label', hold.label); }
           hold.held += dt;
         }
         if (mash && !hold && t >= mash.sec) { mash = null; born = performance.now(); guard = 900; unlabel(); }      // 勢いで続いた連打を、スキップにしない
+        if (mash && !hold && fast && (mash.wait = (mash.wait || 0) + step) >= 0.28) { mash.wait = 0; safe(mash.fn); }      // 高速中は、連打も自動で進める
         while (cues.length && cues[0].sec <= t) safe(cues.shift().fn);
         for (const s of spans) if (!s.end && t >= s.from) { const u = clamp01((t - s.from) / s.len); if (u >= 1) s.end = true; safe(s.fn, u); }
-        if (hold && hold.held) { let end = false; safe(() => { end = hold.fn(dt); }); if (end) release(); return; }
+        if (hold && hold.held) { let end = false; safe(() => { end = hold.fn(dt * warp()); }); if (end) release(); return; }
         if (t >= total) finish(false);
       });
       function release() {
@@ -1529,7 +1638,7 @@
   function shieldEl() {
     const d = document.createElement('div');
     d.className = 'fl-guard';
-    d.innerHTML = '<svg viewBox="0 0 40 46" aria-hidden="true"><defs><linearGradient id="gS" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff9dc"/><stop offset=".45" stop-color="#f7c548"/><stop offset="1" stop-color="#a5680a"/></linearGradient></defs><path d="M20 1.500 37.500 7.500v14.500c0 11-7.200 18.500-17.500 22.500-10.300-4-17.500-11.500-17.500-22.500V7.500Z" fill="#5d3a04"/><path d="M20 4 35 9.200v12.800c0 9.500-6 16-15 19.700-9-3.700-15-10.200-15-19.700V9.200Z" fill="url(#gS)"/><path d="M20 8.500v28.500c-6.600-3.200-11-8.100-11-15V12.200Z" fill="#fff" opacity=".28"/><path d="m20 13 2.600 5.400 5.900.8-4.300 4.100 1 5.900-5.200-2.800-5.200 2.800 1-5.900-4.300-4.100 5.900-.8Z" fill="#6d4304"/></svg>';
+    d.innerHTML = '<svg viewBox="0 0 40 46" aria-hidden="true"><defs><linearGradient id="gS" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--metal-1)"/><stop offset=".45" stop-color="var(--metal-3)"/><stop offset="1" stop-color="var(--metal-5)"/></linearGradient></defs><path d="M20 1.500 37.500 7.500v14.500c0 11-7.200 18.500-17.500 22.500-10.300-4-17.500-11.500-17.500-22.500V7.500Z" fill="var(--metal-7)"/><path d="M20 4 35 9.200v12.800c0 9.500-6 16-15 19.700-9-3.700-15-10.200-15-19.700V9.200Z" fill="url(#gS)"/><path d="M20 8.500v28.500c-6.600-3.200-11-8.100-11-15V12.200Z" fill="#fff" opacity=".28"/><path d="m20 13 2.600 5.400 5.900.8-4.300 4.100 1 5.900-5.200-2.800-5.200 2.800 1-5.900-4.300-4.100 5.900-.8Z" fill="var(--coin-rim)"/></svg>';
     layer.append(d);
     return d;
   }
@@ -1538,7 +1647,7 @@
     const v = L.flipLevel(c.after.P);
     if (v <= L.flipLevel(c.before.P)) return 0;
     at(T, () => {
-      const x = FX.W / 2, y = FX.H / 2, cols = [GOLD, FIRE, BLUE, RAINBOW][v];
+      const x = FX.W / 2, y = FX.H / 2, cols = [TINT.gold, TINT.fire, TINT.thunder, TINT.rainbow][v];
       document.body.dataset.theme = FLIP_THEME[v];
       FX.flash(cols[0], 0.3 + v * 0.1, 0.45); FX.shake(5 + v * 4); FX.rays(x, y, cols, 1.2, 0.14 + v * 0.03); FX.ring(x, y, cols[0], 420 + v * 90, 0.8, 24);
       FX.confetti(30 + v * 30, cols); SFX.fanfare(v * 3); (v === 1 ? SFX.fire : v === 2 ? SFX.thunder : SFX.shimmer)(); vibrate([50, 30, 50, 30, 60 + v * 50]);
@@ -1595,7 +1704,7 @@
     const c = TITLE_COLORS[color], grad = c
       ? `<linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset=".1" stop-color="${c[0]}"/><stop offset=".44" stop-color="${c[1]}"/><stop offset=".53" stop-color="${c[2]}"/><stop offset=".85" stop-color="${c[3]}"/></linearGradient>`
       : `<linearGradient id="${id}">${RAINBOW.map((k, i) => `<stop offset="${i / 6}" stop-color="${k}"/>`).join('')}</linearGradient>`;
-    const [inner, outer] = c ? [c[4], c[5]] : ['#fff', '#2a0b4a'];
+    const [inner, outer] = c ? [c[4], c[5]] : ['#fff', 'var(--title-edge)'];
     return `<svg class="sv-t" data-c="${color}"><defs>${grad}</defs><g transform="skewX(-7)" font-size="100">`
       + svgText(t, `stroke="${outer}" stroke-width="19" fill="${outer}"`) + svgText(t, `stroke="${inner}" stroke-width="10" fill="${inner}"`) + svgText(t, `fill="url(#${id})"`) + '</g></svg>';
   }
@@ -1606,9 +1715,9 @@
     const { w: bw, h: bh, html } = sh;
     const el = document.createElement('div');
     el.className = 'sv';
-    const worth = [`×${fmt(g.mult)}→×${fmt(g.mult * 2)}`, ...(g.bonus ? ['reverse', 'zero'].map((r) => `合計${signed(L.totalIf(g, r))}`) : [`−${fmt(g.base * g.mult)}`, '獲得予定が消滅'])];
+    const worth = [`×${fmt(g.mult)}→×${fmt(g.mult * 2)}`, ...(g.bonus ? ['reverse', 'zero'].map((r) => `合計${signed(L.totalIf(g, r))}`) : [`−${fmt(g.base * g.mult)}`, '0点になる'])];
     el.innerHTML = `<div class="sv-title">${colors.map((c, i) => titleSvg('確変?!', c, `svT${i}`)).join('')}<b class="sv-heat"></b></div>`
-      + (html ? `<div class="sv-board">${html}</div><b class="sv-ask"></b><div class="sv-stakes">${split.map((p, i) => (p > 0 ? `<span class="b-${L.BRANCHES[i]}">${BRANCH_TEXT[i]}\n${worth[i]}</span>` : '')).join('')}</div>` : '');
+      + (html ? `<div class="sv-window"><div class="sv-board">${html}</div></div><b class="sv-ask"></b><div class="sv-stakes">${split.map((p, i) => (p > 0 ? `<span class="b-${L.BRANCHES[i]}">${BRANCH_TEXT[i]}\n${worth[i]}</span>` : '')).join('')}</div>` : '');
     layer.append(el);
     const title = el.firstElementChild, svgs = [...title.querySelectorAll('svg')], heat = title.querySelector('.sv-heat');
     const box = svgs[0].querySelector('g').getBBox(), pad = 15, vb = [box.x - pad - box.height * 0.02, box.y - pad * 0.4, box.width + pad * 2.4, box.height + pad * 0.8];
@@ -1620,7 +1729,8 @@
       const cs = getComputedStyle($('app')), W = v.W = FX.W, H = v.H = FX.H, wide = v.wide = W > H && H < 560;
       el.classList.toggle('wide', wide);
       v.safeT = parseFloat(cs.paddingTop) || 0; v.safeB = Math.max(12, parseFloat(cs.paddingBottom) || 0);
-      const tw = v.tw = Math.min(W * 0.92, H * (wide ? 1.5 : 0.62), 560), th = v.th = (tw * vb[3]) / vb[2];
+      // 横画面では、飛び出す動き（1.32倍）のときも、高速再生のボタンにかからない大きさにする
+      const tw = v.tw = Math.min(W * 0.92, H * (wide ? 1.5 : 0.62), 560, wide ? Math.max(fastBox.x - 8 - W / 2, ((fastBox.y - 6 - H * 0.42) * vb[2]) / vb[3]) / 0.66 : 560), th = v.th = (tw * vb[3]) / vb[2];
       v.ty = H * (wide ? 0.42 : 0.44) - th / 2;
       Object.assign(title.style, { left: `${(W - tw) / 2}px`, top: `${v.ty}px`, width: `${tw}px`, height: `${th}px` });
       heat.style.fontSize = `${th * 0.36}px`;
@@ -1630,16 +1740,19 @@
       const { W, H, wide, safeT, safeB, tw, th } = v, col = wide ? W * 0.44 : W, small = wide ? Math.min(84, H * 0.22) : Math.min(100, H * (sh.tight ? 0.09 : 0.13)), k = Math.min(small / th, (col - 24) / tw);
       v.opened = true;
       title.style.transform = `translate(${(col - W) / 2}px,${safeT + (wide ? 14 : 6) + (th * k) / 2 - (v.ty + th / 2)}px) scale(${k})`;
-      const top = safeT + 12 + th * k * (heat.textContent ? 1.5 : 1), foot = H - safeB - 22, stakeH = 46, askH = wide ? 52 : Math.min(58, H * 0.085);
-      Object.assign(stakes.style, { left: '12px', width: `${col - 24}px`, top: `${foot - stakeH}px`, maxWidth: '460px', marginLeft: `${Math.max(0, (col - 24 - 460) / 2)}px` });
-      const room = wide ? { x: col, y: safeT + 8, w: W - col - 12, h: foot - safeT - 8 } : { x: 0, y: top, w: W, h: foot - stakeH - 8 - askH - top };
-      const s = v.k = Math.min((room.w - 10) / (bw * (sh.zoom || 1)), room.h / (bh * (wide ? sh.zoom || 1 : 1)), 1.35);
+      const top = safeT + 12 + th * k * (heat.textContent ? 1.5 : 1), foot = H - safeB - 22, stakeH = 46, askH = wide ? 52 : Math.min(48, H * 0.08);
+      // 高速再生のボタンにかからないように、札はその左に、盤面と指示はその上（横画面では左か上の広いほう）に置く
+      const stakeW = (wide ? col : Math.min(W, fastBox.x + 4)) - 24, low = Math.min(foot - stakeH - 8, fastBox.y - 6);
+      Object.assign(stakes.style, { left: '12px', width: `${stakeW}px`, top: `${foot - stakeH}px`, maxWidth: '460px', marginLeft: `${Math.max(0, (stakeW - 460) / 2)}px` });
+      const fits = (r) => Math.min((r.w - 10) / (bw * (sh.zoom || 1)), r.h / (bh * (wide ? sh.zoom || 1 : 1)), 1.35);
+      const room = wide ? [{ x: col, y: safeT + 8, w: fastBox.x - 8 - col, h: foot - safeT - 8 }, { x: col, y: safeT + 8, w: W - col - 12, h: fastBox.y - safeT - 16 }].sort((a, b) => fits(b) - fits(a))[0] : { x: 0, y: top, w: W, h: low - askH - top };
+      const s = v.k = fits(room);
       v.roomW = room.w;
       v.x = room.x + (room.w - bw * s) / 2;
       v.y = room.y + (room.h - bh * s) * (wide ? 0.5 : 0.45);
       Object.assign(board.style, { left: `${v.x}px`, top: `${v.y}px`, width: `${bw}px`, height: `${bh}px` });
       // 指示は、縦画面では盤面のすぐ下、横画面では左の列の中央
-      const y = wide ? top + 8 + (foot - stakeH - top - 8 - askH) / 2 : Math.min(foot - stakeH - 8 - askH, v.y + bh * s + (H - bh * s) * 0.03);
+      const y = wide ? top + 8 + (foot - stakeH - top - 8 - askH) / 2 : Math.min(low - askH, v.y + bh * s + (H - bh * s) * 0.03);
       Object.assign(ask.style, { left: 0, width: `${col}px`, top: `${y}px`, height: `${askH}px`, lineHeight: `${askH}px`, fontSize: `${Math.min(askH * 0.78, col * 0.09, (col * 0.9) / sh.ask.length)}px` });
       v.zoom(1, bw / 2, bh / 2);
       for (const n of stakes.children) fit(n);
@@ -1657,7 +1770,7 @@
     /** 盤面の座標を、今映っている画面の座標へ */
     v.at = (x, y) => ({ x: v.x + v.cam.x + x * v.k * v.cam.z, y: v.y + v.cam.y + y * v.k * v.cam.z });
     /** 指示の文字を、題字があった画面の上へ移す（縦画面） */
-    v.lift = () => { v.lifted = true; if (!v.wide) ask.style.top = `${v.safeT + v.H * 0.035}px`; };
+    v.lift = () => { v.lifted = true; if (!v.wide) ask.style.top = `${v.safeT + v.H * 0.035}px`; board.parentNode.style.clipPath = v.wide ? '' : `inset(0 0 ${v.H - fastBox.y + 8}px 0)`; };      // 拡大した盤面を、札と高速再生のボタンがある下の段には出さない
     v.say = (t, cls) => { ask.className = `sv-ask ${cls || ''}`; ask.textContent = t; if (cls) { void ask.offsetWidth; ask.classList.add('pop'); } };
     return v;
   }
@@ -1737,16 +1850,16 @@
       const t = size < 10 ? '' : svgText(BRANCH_TEXT[i], `x="0" y="${size * 0.36}" font-size="${size}" fill="#fff" stroke="#1a0a24" stroke-width="4" transform="rotate(${m * 360 + 90}) translate(0 -98)"`);
       return `<path class="dr-q" data-i="${i}" d="${wedge(66, 130, a, b)}" fill="${['#9a3df0', '#e8203a', '#5d6a8b'][i]}" stroke="#fff" stroke-width="3"/>${t}`;
     }).join('');
-    const rivet = (x, y) => `<circle cx="${x}" cy="${y}" r="4.5" fill="#e9d49a" stroke="#3b2a0a" stroke-width="1.5"/>`;
+    const rivet = (x, y) => `<circle cx="${x}" cy="${y}" r="4.5" fill="var(--rivet)" stroke="var(--metal-8)" stroke-width="1.5"/>`;
     const leaf = (x) => `<rect x="${x}" y="20" width="104" height="238" fill="url(#dA)" stroke="#0b1410" stroke-width="3"/>`
       + [36, 118, 200].map((y) => `<rect x="${x + 10}" y="${y}" width="84" height="${y > 190 ? 48 : 70}" fill="url(#dB)" stroke="#0b1410" stroke-width="2.5"/><path d="M${x + 12} ${y + 2}h80" stroke="#9fd9b8" stroke-opacity=".6" stroke-width="2"/>`).join('');
-    const doorSvg = `<svg class="dr" viewBox="0 0 ${DW} ${DH}"><defs><linearGradient id="dA" x1="0" x2="1"><stop offset="0" stop-color="#3c6a55"/><stop offset=".5" stop-color="#1f4637"/><stop offset="1" stop-color="#15332a"/></linearGradient><linearGradient id="dB" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#173a2d"/><stop offset="1" stop-color="#2d5a47"/></linearGradient><linearGradient id="dC" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#fff0b8"/><stop offset=".5" stop-color="#c58d25"/><stop offset="1" stop-color="#6d4406"/></linearGradient></defs>`
-      + `<path d="M0 ${DH}V24L24 0H${DW - 24}L${DW} 24V${DH}Z" fill="url(#dC)" stroke="#241600" stroke-width="3"/>${leaf(14)}${leaf(118)}`
-      + `<rect x="8" y="98" width="${DW - 16}" height="20" fill="url(#dC)" stroke="#241600" stroke-width="2"/><rect x="8" y="180" width="${DW - 16}" height="18" fill="url(#dC)" stroke="#241600" stroke-width="2"/>`
-      + [20, 60, 100, 136, 176, 216].map((x) => rivet(x, 108) + rivet(x, 189)).join('') + `<circle cx="118" cy="148" r="26" fill="url(#dC)" stroke="#241600" stroke-width="3"/><path d="M118 132l5 11 12 1-9 8 3 12-11-6-11 6 3-12-9-8 12-1z" fill="#241600"/></svg>`;
+    const doorSvg = `<svg class="dr" viewBox="0 0 ${DW} ${DH}"><defs><linearGradient id="dA" x1="0" x2="1"><stop offset="0" stop-color="#3c6a55"/><stop offset=".5" stop-color="#1f4637"/><stop offset="1" stop-color="#15332a"/></linearGradient><linearGradient id="dB" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#173a2d"/><stop offset="1" stop-color="#2d5a47"/></linearGradient><linearGradient id="dC" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="var(--fr-a)"/><stop offset=".5" stop-color="var(--metal-4)"/><stop offset="1" stop-color="var(--fr-c)"/></linearGradient></defs>`
+      + `<path d="M0 ${DH}V24L24 0H${DW - 24}L${DW} 24V${DH}Z" fill="url(#dC)" stroke="var(--metal-9)" stroke-width="3"/>${leaf(14)}${leaf(118)}`
+      + `<rect x="8" y="98" width="${DW - 16}" height="20" fill="url(#dC)" stroke="var(--metal-9)" stroke-width="2"/><rect x="8" y="180" width="${DW - 16}" height="18" fill="url(#dC)" stroke="var(--metal-9)" stroke-width="2"/>`
+      + [20, 60, 100, 136, 176, 216].map((x) => rivet(x, 108) + rivet(x, 189)).join('') + `<circle cx="118" cy="148" r="26" fill="url(#dC)" stroke="var(--metal-9)" stroke-width="3"/><path d="M118 132l5 11 12 1-9 8 3 12-11-6-11 6 3-12-9-8 12-1z" fill="var(--metal-9)"/></svg>`;
     const HUB = 172;      // 叩き始めたあとの、針の軸の高さ。ひびは全部ここから伸びる
     const html = `<div class="dr-glow"></div>${doorSvg}<svg class="dr-crack" viewBox="0 0 ${DW} ${DH}">${Array.from({ length: STAGES }, (_, i) => { const d = crackPath(118, HUB - DY, 3, 105 + i * 16, i * 0.9 + 0.5); return `<g opacity="0"><path d="${d}" stroke="#07120d" stroke-width="7"/><path d="${d}" stroke="#eafff2" stroke-width="2.4"/></g>`; }).join('')}</svg>`
-      + `<div class="dr-meter"><svg viewBox="-140 -140 280 156"><path d="${wedge(0, 138, 0.49, 1.01)}" fill="#0b0f1c" stroke="#ffe08a" stroke-width="3"/>${parts}<circle r="17" fill="#ffe08a" stroke="#2b1700" stroke-width="4"/></svg><i></i>`
+      + `<div class="dr-meter"><svg viewBox="-140 -140 280 156"><path d="${wedge(0, 138, 0.49, 1.01)}" fill="var(--meter)" stroke="var(--fx-lead)" stroke-width="3"/>${parts}<circle r="17" fill="var(--fx-lead)" stroke="var(--mark-ink)" stroke-width="4"/></svg><i></i>`
       + `<svg class="dr-lid" viewBox="-140 -140 280 156"><defs><linearGradient id="dL" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#c3cbd8"/><stop offset=".45" stop-color="#6d7686"/><stop offset=".6" stop-color="#8d97a8"/><stop offset="1" stop-color="#3b424f"/></linearGradient></defs><path d="M-139 15V0A139 139 0 0 1 139 0V15Z" fill="url(#dL)" stroke="#11151d" stroke-width="3"/><path d="M-112 0A112 112 0 0 1 112 0M-60 0A60 60 0 0 1 60 0" fill="none" stroke="#1d232d" stroke-opacity=".6" stroke-width="4"/>${Array.from({ length: 9 }, (_, i) => { const a = Math.PI * (1 + (i + 0.5) / 9); return `<circle cx="${(Math.cos(a) * 125).toFixed(1)}" cy="${(Math.sin(a) * 125).toFixed(1)}" r="5" fill="#dfe5ee" stroke="#1d232d" stroke-width="2"/>`; }).join('')}${svgText('?!', 'y="-66" font-size="40" fill="#1d232d"')}`
       + `<g fill="none" stroke-linejoin="round">${Array.from({ length: TOTAL }, (_, i) => { const d = crackPath(rnd(-30, 30), rnd(-85, -45), 3, 60 + i * 9, i * 1.3); return `<g opacity="0"><path d="${d}" stroke="#0c0f15" stroke-width="5"/><path d="${d}" stroke="#f4f8ff" stroke-width="1.8"/></g>`; }).join('')}</g></svg></div>`;
     const turn = (x) => { needle.style.transform = `rotate(${x * 180 - 90}deg)`; };
@@ -1799,7 +1912,7 @@
           for (let k = 0; k < 6; k++) lids.push([P0(0, k), P0(75, k), P0(75, k + 1)], [P0(75, k), P0(139, k), P0(139, k + 1), P0(75, k + 1)]);
           for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) doors.push([D0(i, j), D0(i + 1, j), D0(i, j + 1)], [D0(i + 1, j), D0(i + 1, j + 1), D0(i, j + 1)]);
           document.body.classList.add('fx-crack');
-          FX.fling(doors, m.x, m.y, '#1f4637', '#ffe08a', 430, 0.8); FX.fling(lids, m.x, m.y, '#7b8596', '#f4f8ff', 560, 0.8);
+          FX.fling(doors, m.x, m.y, '#1f4637', TINT.lead, 430, 0.8); FX.fling(lids, m.x, m.y, '#7b8596', '#f4f8ff', 560, 0.8);
           SFX.shatter();
           lid.style.opacity = door.style.opacity = 0; cracks[0].ownerSVGElement.style.opacity = 0;
           for (const q of meter.querySelectorAll('.dr-q')) if (Number(q.dataset.i) !== hit) q.style.opacity = 0.18;
@@ -1838,12 +1951,12 @@
         const f = d.split[q] / 1000, n = d.count[q], arc = (f / n) * 6.283, r = Math.max(6, Math.min(14, arc * HR * 0.4)), size = Math.min(18, (arc * 86 * 0.92) / (t.length === 3 ? 2.9 : t === '×0' ? 1.5 : 2.1));
         face += `<path class="cr-s" d="${wedge(30, 98, a, a + f)}" fill="${color}" stroke="#fff" stroke-width="${f > 0.99 ? 0 : 2}"/>`;
         for (let j = 0; j < n; j++) {
-          holes += `<g class="cr-h" data-h="${q}-${j}" transform="rotate(${(a + ((j + 0.5) / n) * f) * 360 - 90})"><g transform="translate(0 ${HR})"><circle class="cr-on" r="${r + 8}" fill="#fff"/><circle r="${r + 3}" fill="${lip}"/><circle r="${r}" fill="#05010a"/><path d="M${-r * 0.8} ${r * 0.35}A${r} ${r} 0 0 0 ${r * 0.8} ${r * 0.35}" fill="none" stroke="${lip}" stroke-opacity=".45" stroke-width="2"/></g>`
+          holes += `<g class="cr-h" data-h="${q}-${j}" transform="rotate(${(a + ((j + 0.5) / n) * f) * 360 - 90})"><g transform="translate(0 ${HR})"><circle class="cr-on" r="${r + 8}" fill="#fff"/><circle r="${r + 3}" fill="${lip}"/><circle r="${r}" fill="var(--dish-pit)"/><path d="M${-r * 0.8} ${r * 0.35}A${r} ${r} 0 0 0 ${r * 0.8} ${r * 0.35}" fill="none" stroke="${lip}" stroke-opacity=".45" stroke-width="2"/></g>`
             + `${size < 7 ? '' : svgText(t, `y="${86 + size * 0.36}" font-size="${size}" fill="#fff" stroke="#0c0414" stroke-width="3.5"`)}</g>`;
         }
         a += f;
       });
-      return `<svg class="cr-dish" viewBox="-100 -100 200 200" style="left:${160 - d.rx}px;top:${d.y - d.rx}px;width:${d.rx * 2}px;height:${d.rx * 2}px"><circle r="99" fill="#12061e"/>${face}${holes}<circle r="27" fill="url(#crM)" stroke="#ffe08a" stroke-width="3"/><path d="M0 -21L5 -5 21 0 5 5 0 21 -5 5 -21 0 -5 -5Z" fill="#5b3303" fill-opacity=".7"/></svg>`;
+      return `<svg class="cr-dish" viewBox="-100 -100 200 200" style="left:${160 - d.rx}px;top:${d.y - d.rx}px;width:${d.rx * 2}px;height:${d.rx * 2}px"><circle r="99" fill="var(--dish)"/>${face}${holes}<circle r="27" fill="url(#crM)" stroke="var(--fx-lead)" stroke-width="3"/><path d="M0 -21L5 -5 21 0 5 5 0 21 -5 5 -21 0 -5 -5Z" fill="var(--metal-7c)" fill-opacity=".7"/></svg>`;
     };
     // 釘。玉は毎回同じ釘に当たって、1つ目の皿の奥の決まった場所へ入る
     const first = dishes[0], top = first.y - first.ry - 22, rows = two ? 3 : 6, ENTRY = 0.69;
@@ -1852,15 +1965,15 @@
     const route = [[160, 16], ...pins.map((l, r) => (r % 2 ? [149, l[2][1] - 10] : r % 4 ? [131, l[2][1] - 10] : [167, l[3][1] - 10])), on(first, ENTRY, 0.93)];
     /** 0〜1周のうち、向き a から b までの余り */
     const rest = (a, b) => around(b - a);
-    const bowl = (d) => `<ellipse cx="160" cy="${d.y + 15}" rx="${d.rx + 9}" ry="${d.ry + 9}" fill="#1c0a2c"/><ellipse cx="160" cy="${d.y + 6}" rx="${d.rx + 8}" ry="${d.ry + 8}" fill="url(#crG)" stroke="#3b2206" stroke-width="2"/><ellipse cx="160" cy="${d.y}" rx="${d.rx + 2}" ry="${d.ry + 2}" fill="#0b0212"/>`;
+    const bowl = (d) => `<ellipse cx="160" cy="${d.y + 15}" rx="${d.rx + 9}" ry="${d.ry + 9}" fill="var(--dish-foot)"/><ellipse cx="160" cy="${d.y + 6}" rx="${d.rx + 8}" ry="${d.ry + 8}" fill="url(#crG)" stroke="var(--metal-8b)" stroke-width="2"/><ellipse cx="160" cy="${d.y}" rx="${d.rx + 2}" ry="${d.ry + 2}" fill="var(--dish-hole)"/>`;
     const neck = first.y + first.ry;      // 1つ目の皿の手前のふち。その下に、次の皿へ玉を送る筒を付ける
-    const back = `<svg class="cr-back" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="crG" x1="0" x2="1"><stop offset="0" stop-color="#7a4a08"/><stop offset=".25" stop-color="#ffe9a8"/><stop offset=".5" stop-color="#b97a1c"/><stop offset=".75" stop-color="#fff3c9"/><stop offset="1" stop-color="#6d4406"/></linearGradient><radialGradient id="crM" cx=".35" cy=".3"><stop offset="0" stop-color="#fff3c9"/><stop offset=".5" stop-color="#d0932a"/><stop offset="1" stop-color="#5f3a05"/></radialGradient><linearGradient id="crP" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#3b1060"/><stop offset="1" stop-color="#15041f"/></linearGradient></defs>`
+    const back = `<svg class="cr-back" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="crG" x1="0" x2="1"><stop offset="0" stop-color="var(--metal-6)"/><stop offset=".25" stop-color="var(--metal-2)"/><stop offset=".5" stop-color="var(--metal-4b)"/><stop offset=".75" stop-color="var(--metal-1b)"/><stop offset="1" stop-color="var(--fr-c)"/></linearGradient><radialGradient id="crM" cx=".35" cy=".3"><stop offset="0" stop-color="var(--metal-1b)"/><stop offset=".5" stop-color="var(--metal-3b)"/><stop offset="1" stop-color="var(--metal-7b)"/></radialGradient><linearGradient id="crP" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--dish-box)"/><stop offset="1" stop-color="var(--dish-box-lo)"/></linearGradient></defs>`
       + `<rect x="3" y="3" width="${w - 6}" height="${h - 6}" rx="26" fill="url(#crP)" stroke="url(#crG)" stroke-width="6"/>`
-      + `<path d="M146 6h28v16l-6 8h-16l-6-8z" fill="url(#crG)" stroke="#3b2206" stroke-width="2"/>`
-      + pins.flat().map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3.6" fill="url(#crM)" stroke="#2b1700" stroke-width="1"/>`).join('')
-      + (two ? `<path d="M112 ${neck}h96l-27 31v9h-42v-9z" fill="url(#crG)" stroke="#3b2206" stroke-width="2"/><ellipse cx="160" cy="${neck + 40}" rx="20" ry="5" fill="#05010a" stroke="#ffe9a8" stroke-width="2"/>` : '')
+      + `<path d="M146 6h28v16l-6 8h-16l-6-8z" fill="url(#crG)" stroke="var(--metal-8b)" stroke-width="2"/>`
+      + pins.flat().map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3.6" fill="url(#crM)" stroke="var(--mark-ink)" stroke-width="1"/>`).join('')
+      + (two ? `<path d="M112 ${neck}h96l-27 31v9h-42v-9z" fill="url(#crG)" stroke="var(--metal-8b)" stroke-width="2"/><ellipse cx="160" cy="${neck + 40}" rx="20" ry="5" fill="var(--dish-pit)" stroke="var(--metal-2)" stroke-width="2"/>` : '')
       + dishes.map(bowl).join('') + '</svg>';
-    const html = `${back}${dishes.map(dishSvg).join('')}<svg class="cr-mark" viewBox="0 0 30 24" style="left:146px;top:${neck + 2}px;width:28px;height:22px"><path d="M15 2L27 21H3Z" fill="#ffe95c" stroke="#2b1700" stroke-width="3"/></svg><div class="cr-glow"></div><div class="cr-ball"></div>`;
+    const html = `${back}${dishes.map(dishSvg).join('')}<svg class="cr-mark" viewBox="0 0 30 24" style="left:146px;top:${neck + 2}px;width:28px;height:22px"><path d="M15 2L27 21H3Z" fill="var(--mark)" stroke="var(--mark-ink)" stroke-width="3"/></svg><div class="cr-glow"></div><div class="cr-ball"></div>`;
     let v, ball, els, glow, spin2 = Math.random(), idle = 0, seg = -1;
     const tilt = (n, a) => { els[n].style.transform = `scaleY(${dishes[n].ry / dishes[n].rx}) rotate(${a * 360}deg)`; };
     const put = (p, k) => { ball.style.transform = `translate(${p[0]}px,${p[1]}px) scale(${k === undefined ? 1 : k})`; };
@@ -1917,7 +2030,7 @@
             const o = v.at(p[0], p[1]);
             glow.className = `cr-glow r${hit}`; glow.style.left = `${p[0] - 120}px`; glow.style.top = `${p[1] - 120}px`;
             reveal(o);
-            if (hit === 0) { FX.burst({ x: o.x, y: o.y, n: 25, speed: 760 * P, colors: PURPLE, life: 1, size: 15, dir: -1.57, spread: 0.35 }); FX.rays(o.x, o.y, PURPLE, 0.9, 0.28); }
+            if (hit === 0) { FX.burst({ x: o.x, y: o.y, n: 25, speed: 760 * P, colors: TINT.kaku, life: 1, size: 15, dir: -1.57, spread: 0.35 }); FX.rays(o.x, o.y, TINT.kaku, 0.9, 0.28); }
           });
           during(t + 0.2, 0.35, (u) => { glow.style.opacity = easeOut(u) * (hit === 2 ? 1 : 0.85); });
           close(t + 0.85, p[0], p[1]);
@@ -1934,7 +2047,7 @@
         const adj = around(FRONT - h2.a - spin2 - W2 * ENDT + 0.5) - 0.5, turn = (t) => spin2 + W2 * t + adj * smooth(t / ENDT);
         during(R, ENDT, (u) => tilt(1, turn(u * ENDT)));
         sink(T1, 0, 0, h1, slow);
-        at(T1 + 0.1, () => { v.say('通過!', 'more'); SFX.chain(4); FX.flash('#9ceeff', 0.4, 0.3); FX.shake(8 * P); vibrate([40, 30, 60]); const p = on(first, slow(1) + h1.a, HR / 100), o = v.at(p[0], p[1]); FX.burst({ x: o.x, y: o.y, n: 20, speed: 380, colors: GOLD, life: 0.7, size: 12 }); });
+        at(T1 + 0.1, () => { v.say('通過!', 'more'); SFX.chain(4); FX.flash('#9ceeff', 0.4, 0.3); FX.shake(8 * P); vibrate([40, 30, 60]); const p = on(first, slow(1) + h1.a, HR / 100), o = v.at(p[0], p[1]); FX.burst({ x: o.x, y: o.y, n: 20, speed: 380, colors: TINT.gold, life: 0.7, size: 12 }); });
         during(T1 + 0.16, 0.56, (u) => { const e = smooth(u); v.look(mix(Z[0] * 1.07, Z[1], e), mix(first.y, d2.y, e)); });
         // 筒の口から出て、2つ目の皿の奥のふちへ落ちる
         const mouth = [160, neck + 42], land = on(d2, 0.75, 0.93);
@@ -1977,7 +2090,7 @@
         v.part.style.opacity = 0; v.svgs[0].style.opacity = 0;
         v.title.insertAdjacentHTML('beforeend', titleSvg('確変!!', 'rainbow', 'svR'));
         v.title.lastElementChild.setAttribute('viewBox', v.svgs[0].getAttribute('viewBox'));
-        dim('#0b0018', 0.86, 0.05);
+        dim(TINT.dimKaku3, 0.86, 0.05);
         FX.flash('#fff', 0.95, 0.6); FX.shake(20 * P); SFX.shatter(); SFX.premium(); SFX.impact(1.1 * P); vibrate([150, 40, 150, 40, 320]);
         FX.rays(W / 2, H * 0.44, RAINBOW, 1.5, 0.36);
         RAINBOW.slice(0, 5).forEach((k, i) => FX.ring(W / 2, H * 0.44, k, 300 + i * 70, 0.6 + i * 0.1, 18));
@@ -1989,7 +2102,7 @@
   });
 
   /** 割れた破片の色（演出ごとの背景に合わせる） */
-  const FILL = { panel: '#3a1270', door: '#1f4637', croon: '#3b1060', notice: '#2a0b4a' };
+  const fillOf = (show) => ({ panel: TINT.fillPanel, door: '#1f4637', croon: TINT.fillCroon, notice: TINT.fillNotice }[show]);
   /** 分岐の演出が残したひび { o: 起点, m: 網目, off: ひびを消す, fill }。次の演出は、これを割って始まる */
   let link = null;
   const breakLink = (k, edge, speed) => { k.off(); SFX.shatter(); FX.fling(k.m.polys, k.o.x, k.o.y, k.fill, edge, speed, 1.15); };
@@ -2002,7 +2115,7 @@
       let title, pile;
       at(0, () => wheel.focus(c.index));
       at(T, () => {
-        wheel.unfocus(); dim('#00170d', 0.74, 0.15); vibrate(30);
+        wheel.unfocus(); dim(TINT.dimFlip, 0.74, 0.15); vibrate(30);
         title = text.title([op, fmt(to)], 'c-gold', [fitSize(op, 13), fitSize(fmt(to), 32)]);
         keepSize(title, 1, fmt(from));
         title.children[0].className = 't-line c-green';
@@ -2020,18 +2133,18 @@
         });
       }
       const end = T + 0.24 + len;
-      at(end, () => { FX.burst({ x: FX.W / 2, y: FX.H / 2 + 30 * pile.u, n: 36 + (n1 - n0) * 8, speed: 380, colors: GOLD, life: 0.8, size: 12, dir: -1.57, spread: 1.3 }); const e = flipEdge(c); if (e) text.info(e); });
+      at(end, () => { FX.burst({ x: FX.W / 2, y: FX.H / 2 + 30 * pile.u, n: 36 + (n1 - n0) * 8, speed: 380, colors: TINT.gold, life: 0.8, size: 12, dir: -1.57, spread: 1.3 }); const e = flipEdge(c); if (e) text.info(e); });
       return end + 0.6 + levelUp(c, at, end + 0.1);
     },
 
     /* ---- フリップ：×。今の数字と倍率がぶつかり、大きな数字になって飛び出す。倍率が高いほど強い ---- */
     flMul(c, at, during) {
       const base = c.before.base, from = fmt(c.before.P * base), to = fmt(c.after.P * base), by = flipText(c.cell, base), p = by === '×2' ? 0 : by === '×3' ? 1 : 2, T = 0.28, HIT = T + 0.62;
-      const cols = [GOLD, FIRE, RAINBOW][p], cls = ['c-gold', 'c-red', 'c-super'][p], x = FX.W / 2, y = FX.H / 2;
+      const cols = [TINT.gold, TINT.fire, TINT.rainbow][p], cls = ['c-gold', 'c-red', 'c-super'][p], x = FX.W / 2, y = FX.H / 2;
       let a, b, u0;
       at(0, () => wheel.focus(c.index));
       at(T, () => {
-        wheel.unfocus(); dim(p === 2 ? '#05000f' : '#140a00', 0.78 + p * 0.06, 0.15); SFX.riser(HIT - T);
+        wheel.unfocus(); dim(p === 2 ? TINT.dimSuper : TINT.dimGold2, 0.78 + p * 0.06, 0.15); SFX.riser(HIT - T);
         document.body.classList.add('fx-title');
         u0 = U();
         [a, b] = [[from, 'c-gold', Math.min(17, fitSize(from, 90) * 0.41)], [by, cls, 20 + p * 1.5]].map(([t, k, size]) => { const d = document.createElement('div'), l = text.line(t, k); d.className = 'fl-piece'; l.style.animation = 'none'; l.style.fontSize = `calc(var(--u) * ${size})`; d.append(l); layer.append(d); return d; });
@@ -2047,7 +2160,7 @@
         FX.ring(x, y, cols[0], 420 + p * 140, 0.75, 24 + p * 10); if (p) FX.ring(x, y, '#fff', 300 + p * 90, 0.9, 14);
         FX.burst({ x, y, n: 110 + p * 80, speed: 580 + p * 130, colors: cols, life: 1.2 + p * 0.2, size: 14 + p * 2 });
         if (p) FX.rays(x, y, cols, 1.3 + p * 0.5, 0.18 + p * 0.06);
-        if (p === 2) { SFX.fanfare(5); SFX.shimmer(); FX.confetti(110, RAINBOW); for (const q of [0.15, 0.85]) FX.bolt(FX.W * q, 0, x, y, '#8fd0ff'); }
+        if (p === 2) { SFX.fanfare(5); SFX.shimmer(); FX.confetti(110, TINT.rainbow); for (const q of [0.15, 0.85]) FX.bolt(FX.W * q, 0, x, y, TINT.bolt3); }
         const t = text.title([`${from} ${by}`, to], cls, [fitSize(`${from} ${by}`, 10), fitSize(to, 34 + p * 4)]);
         t.children[0].className = 't-line c-gold';
         const e = flipEdge(c); if (e) text.info(e);
@@ -2062,7 +2175,7 @@
       let title, pile, fall;
       at(0, () => wheel.focus(c.index));
       at(T, () => {
-        wheel.unfocus(); dim('#060b18', 0.78, 0.15);
+        wheel.unfocus(); dim(TINT.dimMinus, 0.78, 0.15);
         title = text.title([flipText(c.cell, base), fmt(from)], 'c-gold', [14, fitSize(fmt(from), 32)]);
         keepSize(title, 1, fmt(from));
         title.children[0].className = 't-line c-gray';
@@ -2084,10 +2197,10 @@
       const T = 0.3, x = FX.W / 2, y = FX.H / 2;
       let el;
       at(0, () => wheel.focus(c.index));
-      at(T, () => { wheel.unfocus(); dim('#021022', 0.78, 0.15); text.title([fmt(c.after.P * c.after.base)], 'c-gold', [fitSize(fmt(c.after.P * c.after.base), 30)]); });
+      at(T, () => { wheel.unfocus(); dim(TINT.dimShield, 0.78, 0.15); text.title([fmt(c.after.P * c.after.base)], 'c-gold', [fitSize(fmt(c.after.P * c.after.base), 30)]); });
       at(T + 0.25, () => {
-        el = shieldEl(); SFX.shield(); SFX.impact(0.45); vibrate([40, 40, 110]); FX.flash('#ffe9a8', 0.5, 0.45); FX.shake(7);
-        FX.ring(x, y, '#ffe28a', 380, 0.8, 26); FX.rays(x, y, GOLD, 1.5, 0.2); FX.burst({ x, y, n: 90, speed: 460, colors: [...GOLD, '#9fdcff'], life: 1, size: 13 });
+        el = shieldEl(); SFX.shield(); SFX.impact(0.45); vibrate([40, 40, 110]); FX.flash(TINT.haloGold, 0.5, 0.45); FX.shake(7);
+        FX.ring(x, y, TINT.flashGold, 380, 0.8, 26); FX.rays(x, y, TINT.gold, 1.5, 0.2); FX.burst({ x, y, n: 90, speed: 460, colors: [...TINT.gold, TINT.thunder[0]], life: 1, size: 13 });
         text.info('盾を獲得', ['没収か逆払いを1回だけ防ぐ']);
       });
       during(T + 0.25, 0.3, (u) => { el.style.opacity = Math.min(1, u * 3); el.style.transform = `translate(-50%, -50%) scale(${2.1 - 1.1 * (1 - Math.pow(1 - u, 3))})`; });
@@ -2110,7 +2223,7 @@
       during(HIT, 0.4, (u) => { if (!reduced.matches) el.style.transform = `translate(calc(-50% + ${Math.sin(u * 40) * (1 - u) * 9}px), -50%) scale(${1 + 0.1 * Math.sin(u * 3.14)})`; });
       at(HIT + 0.4, () => {
         SFX.shatter(); SFX.crack(); FX.calm(false); move = breakEl(el, 4, 4);
-        FX.burst({ x, y, n: 110, speed: 520, colors: GOLD, life: 1, size: 13, g: 420 });
+        FX.burst({ x, y, n: 110, speed: 520, colors: TINT.gold, life: 1, size: 13, g: 420 });
         title.remove();
         title = text.title(['防いだ!', v], 'c-gold', [22, fitSize(v, 26)]);
         SFX.win(2); text.info('獲得予定はそのまま', ['盾は消えた']);
@@ -2125,20 +2238,20 @@
       const o = wheel.center(), m = FX.mesh(o.x, o.y, 12), T = 0.8;
       let title, off = () => {};
       at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
-      at(0.38, () => { dim('#1a0300', 0.74, 0.3); off = FX.cracks(m, '#ff7a1a', 0.34, 0.3); SFX.crack(); vibrate(30); });
+      at(0.38, () => { dim(TINT.dimHot, 0.74, 0.3); off = FX.cracks(m, TINT.crackHot, 0.34, 0.3); SFX.crack(); vibrate(30); });
       at(0.58, () => { SFX.crack(); SFX.crack(); vibrate(40); });
       at(T, () => {
-        off(); freeze(false); wheel.unfocus(); dim('#3a0a00', 0.5, 0); SFX.shatter(); FX.fling(m.polys, o.x, o.y, '#2a0700', '#ffb25a', 520, 1.1);
-        FX.flash('#ffb347', 0.9, 0.5); FX.shake(18); vibrate([60, 30, 60, 30, 200]); SFX.impact(1); SFX.fanfare(4); SFX.fire();
+        off(); freeze(false); wheel.unfocus(); dim(TINT.dimHot2, 0.5, 0); SFX.shatter(); FX.fling(m.polys, o.x, o.y, TINT.plateHot, TINT.shardHot, 520, 1.1);
+        FX.flash(TINT.flashHot, 0.9, 0.5); FX.shake(18); vibrate([60, 30, 60, 30, 200]); SFX.impact(1); SFX.fanfare(4); SFX.fire();
         document.body.dataset.mode = 'hot';
-        FX.rays(o.x, o.y, FIRE, 1.3, 0.26); FX.ring(o.x, o.y, '#ffd08a', 620, 0.8, 36);
-        FX.burst({ x: o.x, y: o.y, n: 170, speed: 720, colors: FIRE, life: 1.4, size: 17 });
+        FX.rays(o.x, o.y, TINT.fire, 1.3, 0.26); FX.ring(o.x, o.y, TINT.ringHot, 620, 0.8, 36);
+        FX.burst({ x: o.x, y: o.y, n: 170, speed: 720, colors: TINT.fire, life: 1.4, size: 17 });
         title = text.title(['激アツ盤', '突入'], 'c-hot', [22.5, 34]);
       });
-      at(T + 0.6, () => { text.up(title); dim('#3a0a00', 0, 0.25); });
+      at(T + 0.6, () => { text.up(title); dim(TINT.dimHot2, 0, 0.25); });
       // 盤を丸ごと裏返す。横に縮みきったところで激アツ盤に替える
       at(T + 0.66, () => { SFX.flip(0); motion($('frame'), [{ transform: 'none' }, { transform: 'scale(.02, 1.06)', offset: 0.75 }, { transform: 'scale(.02, 1.06)' }], 280, 'ease-in'); });
-      at(T + 0.87, () => { wheel.showFlip(c.after); SFX.flip(7); SFX.impact(0.5); motion($('frame'), [{ transform: 'scale(.02, 1.06)' }, { transform: 'scale(1.05)', offset: 0.7 }, { transform: 'none' }], 330, 'ease-out'); FX.ring(o.x, o.y, '#ffb25a', 420, 0.6, 22); });
+      at(T + 0.87, () => { wheel.showFlip(c.after); SFX.flip(7); SFX.impact(0.5); motion($('frame'), [{ transform: 'scale(.02, 1.06)' }, { transform: 'scale(1.05)', offset: 0.7 }, { transform: 'none' }], 330, 'ease-out'); FX.ring(o.x, o.y, TINT.shardHot, 420, 0.6, 22); });
       at(T + 1.1, () => { SFX.chain(5); text.info('必ず1回回す', ['負けるマスなし', ...(c.after.shield ? ['盾は持ち越し'] : [])]); });
       return T + 2;
     },
@@ -2153,7 +2266,7 @@
       at(HIT, () => {
         SFX.crack(); SFX.shatter(); SFX.impact(0.7 + p * 0.15); FX.flash('#cfd8ea', 0.5, 0.4); FX.shake(10 + p * 4); vibrate([120, 50, 160]);
         move = breakEl(title.children[0], 6, 2);
-        FX.burst({ x, y, n: 90 + p * 40, speed: 480, colors: ['#ffe08a', '#cfd8ea', '#8d9bbd'], life: 1.1, size: 13, g: 480 });
+        FX.burst({ x, y, n: 90 + p * 40, speed: 480, colors: [TINT.lead, '#cfd8ea', '#8d9bbd'], life: 1.1, size: 13, g: 480 });
       });
       during(HIT + 0.01, 0.8, (u) => move(u, 0.8));
       at(HIT + 0.5, () => { SFX.down(); SFX.impact(0.4); document.body.dataset.theme = 'none'; const t = text.title(['没収', '0'], 'c-gray', [17, 44]); layer.prepend(t); });
@@ -2175,31 +2288,31 @@
 
     /* ---- フリップ：STOP。獲得予定で確定する。紙吹雪と、精算のカウントアップ ---- */
     flTake(c, at, during) {
-      const g = c.after, f = g.finished, p = L.flipLevel(g.P), n = f.rows.length - 1, x = FX.W / 2, y = FX.H / 2, len = 0.7 + p * 0.2, cols = p ? [...GOLD, ...RAINBOW] : [...GREEN, ...GOLD];
+      const g = c.after, f = g.finished, p = L.flipLevel(g.P), n = f.rows.length - 1, x = FX.W / 2, y = FX.H / 2, len = 0.7 + p * 0.2, cols = p ? [...TINT.gold, ...TINT.rainbow] : [...GREEN, ...TINT.gold];
       let title;
       at(0, () => {
         dim('#00200f', 0.74, 0.15); SFX.win(p * 2); SFX.impact(0.35 + p * 0.2); vibrate(p ? [60, 40, 60, 40, 120] : 60); FX.flash('#5af09a', 0.35 + p * 0.1, 0.4);
         FX.ring(x, y, '#5af09a', 340 + p * 90, 0.7, 20 + p * 5); FX.confetti(90 + p * 60, cols); FX.burst({ x, y, n: 60 + p * 45, speed: 480 + p * 90, colors: cols, life: 1.2, size: 14 });
-        if (p) { FX.rays(x, y, p > 1 ? GOLD : GREEN, 1.4 + p * 0.3, 0.14 + p * 0.03); FX.shake(p * 4); }
+        if (p) { FX.rays(x, y, p > 1 ? TINT.gold : GREEN, 1.4 + p * 0.3, 0.14 + p * 0.03); FX.shake(p * 4); }
         title = text.title(['STOP', '+0'], 'c-green', [15, moneySize(f.delta)]);
       });
       countUp(during, 0.25, len, () => title, 1, f.delta);
       at(0.25 + len, () => { SFX.coin(4); if (p) SFX.fanfare(p * 2); if (n > 1) text.info(`1人から${fmt(f.pay)} × ${n}人`); });
-      for (let i = 0; i < p * 2; i++) at(0.55 + i * 0.3, () => { FX.burst({ x: rnd(0.1, 0.9) * FX.W, y: rnd(0.12, 0.45) * FX.H, n: 55, speed: 400, colors: [pick(RAINBOW), '#fff'], life: 1.1, size: 13 }); SFX.impact(0.25); });
+      for (let i = 0; i < p * 2; i++) at(0.55 + i * 0.3, () => { FX.burst({ x: rnd(0.1, 0.9) * FX.W, y: rnd(0.12, 0.45) * FX.H, n: 55, speed: 400, colors: [pick(TINT.rainbow), '#fff'], life: 1.1, size: 13 }); SFX.impact(0.25); });
       return 0.25 + len + 0.95 + p * 0.15;
     },
     /* ---- レート決定。金額が高いほど派手、最高額は専用の虹色 ---- */
     rate(c, at, during) {
       const R = c.result, o = wheel.center(), top = R.rank === R.of - 1, hi = !top && R.rank / (R.of - 1) >= 0.55;
-      const cols = top ? RAINBOW : hi ? GOLD : BLUE, T = top ? 0.9 : 0.5, value = fmt(R.value);
+      const cols = top ? TINT.rainbow : hi ? TINT.gold : TINT.thunder, T = top ? 0.9 : 0.5, value = fmt(R.value);
       let title;
       at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
       if (top) at(0.4, () => { dim('#000', 0.9, 0.35); SFX.riser(0.5); });
       at(T, () => {
-        freeze(false); wheel.unfocus(); dim(top ? '#05000f' : hi ? '#120a00' : '#00121c', top ? 0.6 : 0.5, 0.12);
+        freeze(false); wheel.unfocus(); dim(top ? TINT.dimSuper : hi ? TINT.dimGold : TINT.dimLow, top ? 0.6 : 0.5, 0.12);
         FX.flash(top ? '#fff' : cols[0], top ? 0.9 : hi ? 0.6 : 0.35, 0.45); FX.shake(top ? 20 : hi ? 10 : 4);
         SFX.impact(top ? 1.1 : hi ? 0.8 : 0.5); SFX.chain(R.rank + 1);
-        if (top) { SFX.fanfare(5); SFX.shimmer(); FX.confetti(150, RAINBOW); }
+        if (top) { SFX.fanfare(5); SFX.shimmer(); FX.confetti(150, TINT.rainbow); }
         if (top || hi) FX.rays(o.x, o.y, cols, top ? 2.4 : 1.6, top ? 0.32 : 0.22);
         vibrate(top ? [100, 40, 100, 40, 260] : hi ? [60, 30, 90] : 50);
         FX.ring(o.x, o.y, cols[0], top ? 700 : 440, 0.8, top ? 40 : 24);
@@ -2220,21 +2333,21 @@
       const o = wheel.center();
       let title;
       at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
-      at(0.55, () => { dim('#000', 0.93, 0.75); SFX.riser(0.9); FX.orb(o.x, o.y, ['#ffb52b', '#7a3d00'], 20, o.r * 0.9, 0.95, 0.5); });
+      at(0.55, () => { dim('#000', 0.93, 0.75); SFX.riser(0.9); FX.orb(o.x, o.y, [TINT.emberGold, TINT.emberLow], 20, o.r * 0.9, 0.95, 0.5); });
       at(1.45, () => {
-        dim('#120a00', 0.62, 0.15); freeze(false); wheel.unfocus();
-        FX.flash('#ffe28a', 0.95, 0.5); FX.shake(17); vibrate([90, 40, 180]);
+        dim(TINT.dimGold, 0.62, 0.15); freeze(false); wheel.unfocus();
+        FX.flash(TINT.flashGold, 0.95, 0.5); FX.shake(17); vibrate([90, 40, 180]);
         SFX.impact(1); SFX.fanfare(0);
-        FX.rays(o.x, o.y, GOLD, 1.6, 0.26);
-        FX.ring(o.x, o.y, '#fff1b5', 620, 0.8, 40); FX.ring(o.x, o.y, '#ffb52b', 420, 1, 16);
-        FX.burst({ x: o.x, y: o.y, n: 190, speed: 760, colors: GOLD, life: 1.6, size: 17 });
+        FX.rays(o.x, o.y, TINT.gold, 1.6, 0.26);
+        FX.ring(o.x, o.y, TINT.ringGold, 620, 0.8, 40); FX.ring(o.x, o.y, TINT.emberGold, 420, 1, 16);
+        FX.burst({ x: o.x, y: o.y, n: 190, speed: 760, colors: TINT.gold, life: 1.6, size: 17 });
         title = text.title(['連チャン', '突入'], 'c-gold', [22.5, 38]);
       });
-      at(1.75, () => FX.confetti(60, GOLD));
+      at(1.75, () => FX.confetti(60, TINT.gold));
       at(2.3, () => {
-        text.up(title); dim('#120a00', 0.2, 0.25);
+        text.up(title); dim(TINT.dimGold, 0.2, 0.25);
         renderHud(c.after); SFX.chain(1); text.info(multChange(c));
-        FX.burst({ x: o.x, y: FX.H * 0.86, n: 50, speed: 380, colors: GOLD, life: 0.9, size: 13, dir: -1.57, spread: 1.2 });
+        FX.burst({ x: o.x, y: FX.H * 0.86, n: 50, speed: 380, colors: TINT.gold, life: 0.9, size: 13, dir: -1.57, spread: 1.2 });
       });
       return 3.15;
     },
@@ -2264,7 +2377,7 @@
         at(t, () => {
           const q = o(), m = FX.mesh(q.x, q.y, 13);
           document.body.classList.add('fx-crack');      // ひびを、演出の画面より手前に出す
-          link = { o: q, m, off: FX.cracks(m, hit ? '#ff1f3d' : '#a53dff', 0.4, 0.3), fill: FILL[show] };
+          link = { o: q, m, off: FX.cracks(m, hit ? '#ff1f3d' : TINT.crackKaku, 0.4, 0.3), fill: fillOf(show) };
           SFX.crack(); FX.shake(6); vibrate(40);
         });
         at(t + 0.2, () => { SFX.crack(); SFX.crack(); FX.shake(9); vibrate(40); });
@@ -2284,16 +2397,18 @@
       at(INTRO, () => {
         document.body.classList.add('fx-up');
         v.open(); v.el.classList.add('open'); v.say(sh.ask); sh.move(s, 0);
-        // 自動再スピン中は、先に無作為な位置を選び、そこに決まるタイミングで始める
-        if (save.settings.auto || c.want !== undefined) {
-          let spot = L.randomSpot();
-          if (c.want !== undefined) spot = (split.slice(0, c.want).reduce((a, b) => a + b, 0) + split[c.want] * (0.2 + 0.6 * spot)) / 1000;      // デバッグの場面再生だけ、見たい結果の中から選ぶ
-          const least = s + sh.V * (c.want === undefined ? 1.2 : 0.5) + go, e = 2 * Math.floor(least / 2);
-          auto = (sh.pos === around ? Math.ceil(least - spot) + spot : [e + spot, e + 2 - spot, e + 2 + spot].find((n) => n >= least)) - go;
-        }
       });
+      /** 自動で止める位置：先に無作為な位置を選び、そこに決まるタイミングを返す */
+      const aim = () => {
+        let spot = L.randomSpot();
+        if (c.want !== undefined) spot = (split.slice(0, c.want).reduce((a, b) => a + b, 0) + split[c.want] * (0.2 + 0.6 * spot)) / 1000;      // デバッグの場面再生だけ、見たい結果の中から選ぶ
+        const least = s + sh.V * (c.want === undefined ? 1.2 : 0.5) + go, e = 2 * Math.floor(least / 2);
+        return (sh.pos === around ? Math.ceil(least - spot) + spot : [e + spot, e + 2 - spot, e + 2 + spot].find((n) => n >= least)) - go;
+      };
       if (sh.press) more.press(INTRO + sh.press, () => sh.tap(P));
       hold(INTRO, (dt) => {
+        // 自動再スピンか高速再生の間だけ、自動で止める。止まる前にオフにすると、タップ待ちに戻る
+        if (!autoOn() && c.want === undefined) auto = Infinity; else if (auto === Infinity) auto = aim();
         const to = s + sh.V * dt;
         sh.move(s = Math.min(to, auto), dt);
         return to >= auto;
@@ -2318,20 +2433,20 @@
       const k = c.link, o = k ? k.o : wheel.center(), m = k ? k.m : FX.mesh(o.x, o.y, 13), T = k ? 0 : 1.15;      // k: 分岐の演出で入ったひびを、そのまま割る
       let title, off = () => {};
       if (!k) at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
-      if (!k) at(0.5, () => { dim('#08000f', 0.72, 0.5); off = FX.cracks(m, '#a53dff', 0.6, 0.4); SFX.crack(); vibrate(30); });
+      if (!k) at(0.5, () => { dim(TINT.dimKaku2, 0.72, 0.5); off = FX.cracks(m, TINT.crackKaku, 0.6, 0.4); SFX.crack(); vibrate(30); });
       if (!k) at(0.72, () => { SFX.crack(); vibrate(30); });
       if (!k) at(0.94, () => { SFX.crack(); SFX.crack(); vibrate(40); });
       at(T, () => {
-        off(); freeze(false); wheel.unfocus(); dim('#1b0038', 0.5, 0);
-        if (k) breakLink(k, '#dca3ff', 520); else { SFX.shatter(); FX.fling(m.polys, o.x, o.y, '#170530', '#dca3ff', 520, 1.15); }
-        FX.flash('#c884ff', 0.9, 0.5); FX.shake(18); vibrate([60, 30, 60, 30, 200]);
+        off(); freeze(false); wheel.unfocus(); dim(TINT.dimKaku, 0.5, 0);
+        if (k) breakLink(k, TINT.shardKaku, 520); else { SFX.shatter(); FX.fling(m.polys, o.x, o.y, TINT.plateKaku, TINT.shardKaku, 520, 1.15); }
+        FX.flash(TINT.flashKaku, 0.9, 0.5); FX.shake(18); vibrate([60, 30, 60, 30, 200]);
         SFX.impact(1); SFX.fanfare(3);
         document.body.dataset.mode = 'kakuhen';
-        FX.rays(o.x, o.y, PURPLE, 1.3, 0.26); FX.ring(o.x, o.y, '#e9c4ff', 620, 0.8, 36);
-        FX.burst({ x: o.x, y: o.y, n: 170, speed: 720, colors: PURPLE, life: 1.4, size: 17 });
+        FX.rays(o.x, o.y, TINT.kaku, 1.3, 0.26); FX.ring(o.x, o.y, TINT.ringKaku, 620, 0.8, 36);
+        FX.burst({ x: o.x, y: o.y, n: 170, speed: 720, colors: TINT.kaku, life: 1.4, size: 17 });
         title = text.title(['確変', '突入'], 'c-kakuhen', [44, 34]);
       });
-      at(T + 0.65, () => { text.up(title); dim('#1b0038', 0, 0.25); FX.calm(false); });
+      at(T + 0.65, () => { text.up(title); dim(TINT.dimKaku, 0, 0.25); FX.calm(false); });
       flipWheel(during, T + 0.7, c.after, 0.065, c.index);
       at(T + 1.3, () => { renderHud(c.after); SFX.chain(c.after.chain + 2); text.info(multChange(c), [rateText(c.after), `残り${c.after.left}回`]); });
       return T + 2.2;
@@ -2342,19 +2457,19 @@
       const o = wheel.center();
       let title, gone;
       at(0, () => { SFX.silence(); freeze(true); dim('#000', 1, 0.04); });
-      at(0.8, () => { SFX.heart(1); vibrate([50, 90, 40]); FX.orb(o.x, o.y, RAINBOW, 8, 110, 0.55, 0.75); });
-      at(1.25, () => { SFX.heart(1.2); vibrate([70, 80, 60]); FX.orb(o.x, o.y, RAINBOW, 60, 620, 0.6, 0.95); });
+      at(0.8, () => { SFX.heart(1); vibrate([50, 90, 40]); FX.orb(o.x, o.y, TINT.rainbow, 8, 110, 0.55, 0.75); });
+      at(1.25, () => { SFX.heart(1.2); vibrate([70, 80, 60]); FX.orb(o.x, o.y, TINT.rainbow, 60, 620, 0.6, 0.95); });
       at(1.75, () => {
-        freeze(false); dim('#05000f', 0.55, 0.12); document.body.dataset.mode = 'super';
+        freeze(false); dim(TINT.dimSuper, 0.55, 0.12); document.body.dataset.mode = 'super';
         FX.flash('#fff', 0.95, 0.6); FX.shake(24); vibrate([120, 40, 120, 40, 320]);
         SFX.impact(1.2); SFX.fanfare(5); SFX.shimmer();
-        FX.rays(o.x, o.y, RAINBOW, 2.1, 0.34);
-        RAINBOW.forEach((col, i) => FX.ring(o.x, o.y, col, 380 + i * 60, 0.7 + i * 0.09, 20));
-        FX.burst({ x: o.x, y: o.y, n: 340, speed: 900, colors: RAINBOW, life: 2, size: 19, g: 180 });
+        FX.rays(o.x, o.y, TINT.rainbow, 2.1, 0.34);
+        TINT.rainbow.forEach((col, i) => FX.ring(o.x, o.y, col, 380 + i * 60, 0.7 + i * 0.09, 20));
+        FX.burst({ x: o.x, y: o.y, n: 340, speed: 900, colors: TINT.rainbow, life: 2, size: 19, g: 180 });
         title = text.title(['超確変'], 'c-super', [31]);
       });
-      at(2.15, () => FX.confetti(120, RAINBOW));
-      at(2.5, () => { text.up(title); dim('#05000f', 0, 0.2); });
+      at(2.15, () => FX.confetti(120, TINT.rainbow));
+      at(2.5, () => { text.up(title); dim(TINT.dimSuper, 0, 0.2); });
       at(2.65, () => {
         if (!wheel.cells.includes('reverse')) return;      // 項目の編集で逆払いを外しているとき
         wheel.cells.forEach((t, i) => { if (t === 'reverse') { FX.breakCell(i); wheel.hide(i); } });
@@ -2374,40 +2489,40 @@
       at(0.12, () => { wheel.unfocus(); renderHud(v); SFX.chain(n); });
       if (th === 'fire') {
         at(0.12, () => {
-          dim('#1a0300', 0.45, 0.12); SFX.fire(); SFX.impact(0.6); FX.shake(8); vibrate([40, 30, 70]);
-          FX.flash('#ff7a14', 0.45, 0.35);
-          FX.ring(o.x, o.y, '#ff7a14', 420, 0.6, 30);
+          dim(TINT.dimHot, 0.45, 0.12); SFX.fire(); SFX.impact(0.6); FX.shake(8); vibrate([40, 30, 70]);
+          FX.flash(TINT.flashFire, 0.45, 0.35);
+          FX.ring(o.x, o.y, TINT.flashFire, 420, 0.6, 30);
           text.title([label, sub], 'c-fire', sizes);
         });
         for (let i = 0; i < 6; i++) at(0.12 + i * 0.1, () => {
-          for (let k = 0; k < 7; k++) FX.burst({ x: ((k + Math.random()) / 7) * FX.W, y: FX.H + 10, n: 4, speed: 760, colors: FIRE, life: 0.95, size: 60, g: -160, dir: -1.57, spread: 0.3 });
+          for (let k = 0; k < 7; k++) FX.burst({ x: ((k + Math.random()) / 7) * FX.W, y: FX.H + 10, n: 4, speed: 760, colors: TINT.fire, life: 0.95, size: 60, g: -160, dir: -1.57, spread: 0.3 });
         });
         return 1.35;
       }
       if (th === 'thunder') {
         const strike = (p) => {
           const x = rnd(0.1, 0.9) * FX.W, a = rnd(0, 6.283);
-          FX.bolt(x, -10, o.x + Math.cos(a) * o.r * 0.9, o.y + Math.sin(a) * o.r * 0.9, '#58b0ff');
-          FX.bolt(FX.W - x, -10, FX.W - x + rnd(-60, 60), FX.H, '#58b0ff');
-          FX.flash('#bfe4ff', 0.6 * p, 0.3); FX.shake(17 * p); SFX.thunder(); vibrate([80, 30, 40]);
+          FX.bolt(x, -10, o.x + Math.cos(a) * o.r * 0.9, o.y + Math.sin(a) * o.r * 0.9, TINT.bolt);
+          FX.bolt(FX.W - x, -10, FX.W - x + rnd(-60, 60), FX.H, TINT.bolt);
+          FX.flash(TINT.flashBolt, 0.6 * p, 0.3); FX.shake(17 * p); SFX.thunder(); vibrate([80, 30, 40]);
         };
-        at(0.12, () => { dim('#000a24', 0.6, 0.08); strike(1); text.title([label, sub], 'c-thunder', sizes); FX.burst({ x: o.x, y: o.y, n: 110, speed: 800, colors: BLUE, life: 0.8, size: 13 }); });
+        at(0.12, () => { dim(TINT.dimBolt, 0.6, 0.08); strike(1); text.title([label, sub], 'c-thunder', sizes); FX.burst({ x: o.x, y: o.y, n: 110, speed: 800, colors: TINT.thunder, life: 0.8, size: 13 }); });
         at(0.62, () => strike(0.8));
         return 1.4;
       }
       if (th === 'kiwami') {
         at(0.12, () => {
-          dim('#0b0904', 0.6, 0.08); FX.flash('#fffbe8', 0.9, 0.45); FX.shake(16); SFX.impact(1); SFX.shimmer(); vibrate([60, 30, 60, 30, 140]);
+          dim(TINT.dimPlat, 0.6, 0.08); FX.flash(TINT.flashPlat, 0.9, 0.45); FX.shake(16); SFX.impact(1); SFX.shimmer(); vibrate([60, 30, 60, 30, 140]);
           text.cutin(); text.title([label, sub], 'c-kiwami', sizes);
-          FX.rays(o.x, o.y, PLAT, 1.4, 0.3); FX.ring(o.x, o.y, '#fff', 620, 0.8, 40);
-          FX.burst({ x: o.x, y: o.y, n: 300, speed: 900, colors: PLAT, life: 1.4, size: 18 });
+          FX.rays(o.x, o.y, TINT.plat, 1.4, 0.3); FX.ring(o.x, o.y, '#fff', 620, 0.8, 40);
+          FX.burst({ x: o.x, y: o.y, n: 300, speed: 900, colors: TINT.plat, life: 1.4, size: 18 });
         });
-        at(0.5, () => FX.confetti(70, PLAT));
+        at(0.5, () => FX.confetti(70, TINT.plat));
         return 1.5;
       }
       at(0.12, () => {
-        dim('#120a00', 0.4, 0.1); FX.ring(o.x, o.y, '#ffd24a', 380, 0.6, 24); FX.shake(5); vibrate([35, 25, 50]);
-        FX.burst({ x: o.x, y: o.y, n: 130, speed: 640, colors: GOLD, life: 1.1, size: 15 });
+        dim(TINT.dimGold, 0.4, 0.1); FX.ring(o.x, o.y, TINT.gold[0], 380, 0.6, 24); FX.shake(5); vibrate([35, 25, 50]);
+        FX.burst({ x: o.x, y: o.y, n: 130, speed: 640, colors: TINT.gold, life: 1.1, size: 15 });
         text.title([label, sub], 'c-gold', sizes);
       });
       return 1.15;
@@ -2415,7 +2530,7 @@
 
     /* ---- 確変の最終スピン前 ---- */
     last(c, at) {
-      at(0, () => { dim('#06000c', 0.72, 0.15); SFX.heart(1); vibrate([50, 90, 40]); text.title(['ラスト1回'], 'c-kakuhen', [18]); });
+      at(0, () => { dim(TINT.dimKaku4, 0.72, 0.15); SFX.heart(1); vibrate([50, 90, 40]); text.title(['ラスト1回'], 'c-kakuhen', [18]); });
       at(0.6, () => { SFX.heart(1.1); vibrate([50, 90, 40]); });
       return 1.15;
     },
@@ -2425,7 +2540,7 @@
       const o = wheel.center();
       at(0, () => {
         SFX.down(); document.body.dataset.mode = 'normal'; text.title(['確変終了'], 'c-kakuhen', [15]);
-        FX.burst({ x: o.x, y: o.y, n: 60, speed: 260, colors: PURPLE, life: 0.9, size: 12, g: 380 });
+        FX.burst({ x: o.x, y: o.y, n: 60, speed: 260, colors: TINT.kaku, life: 0.9, size: 12, g: 380 });
       });
       flipWheel(during, 0.2, c.after, 0.07, c.index);
       return 1.1;
@@ -2436,15 +2551,15 @@
       const words = c.lines || ['COMPLETE', `×${fmt(c.after.mult)}`], g = c.after, o = wheel.center(), mx = FX.W / 2, my = FX.H / 2;
       let title;
       at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
-      if (c.link) at(0.41, () => breakLink(c.link, '#dca3ff', 520));
-      at(0.45, () => { dim('#000', 0.96, 0.4); SFX.riser(0.85); FX.orb(o.x, o.y, ['#fff3cf', '#c79a3a'], 10, 420, 0.95, 0.8); });
+      if (c.link) at(0.41, () => breakLink(c.link, TINT.shardKaku, 520));
+      at(0.45, () => { dim('#000', 0.96, 0.4); SFX.riser(0.85); FX.orb(o.x, o.y, [TINT.ringPlat, TINT.orbTop], 10, 420, 0.95, 0.8); });
       at(1.3, () => {
-        freeze(false); (c.hud || renderHud)(g); dim('#0b0a16', 0.88, 0.1);
-        FX.flash('#fffdf2', 1, 0.7); FX.shake(26); vibrate([150, 50, 150, 50, 400]);
+        freeze(false); (c.hud || renderHud)(g); dim(TINT.dimTop, 0.88, 0.1);
+        FX.flash(TINT.flashTop, 1, 0.7); FX.shake(26); vibrate([150, 50, 150, 50, 400]);
         SFX.impact(1.3); SFX.fanfare(7); SFX.shimmer();
-        FX.rays(mx, my, ['#fff3cf', '#f3c04b', '#ffffff'], 3.6, 0.3);
-        FX.ring(mx, my, '#fff', 800, 1, 50); FX.ring(mx, my, '#f3c04b', 560, 1.2, 24);
-        FX.burst({ x: mx, y: my, n: 330, speed: 980, colors: [...PLAT, ...GOLD], life: 2, size: 19, g: 160 });
+        FX.rays(mx, my, [TINT.ringPlat, TINT.goldMid, '#ffffff'], 3.6, 0.3);
+        FX.ring(mx, my, '#fff', 800, 1, 50); FX.ring(mx, my, TINT.goldMid, 560, 1.2, 24);
+        FX.burst({ x: mx, y: my, n: 330, speed: 980, colors: [...TINT.plat, ...TINT.gold], life: 2, size: 19, g: 160 });
         title = text.title([...words, '+0'], 'c-kiwami', [words[0].length > 4 ? 17.5 : 30, fitSize(words[1], 34), moneySize(totalOf(g.finished))]);
         title.children[2].className = 't-line c-gold';
         title.children[2].style.visibility = 'hidden';
@@ -2453,10 +2568,10 @@
       countUp(during, 2.1, 1.3, () => title, 2, totalOf(g.finished), g.finished.reward);
       for (let i = 0; i < 6; i++) at(1.9 + i * 0.42, () => {
         const x = rnd(0.12, 0.88) * FX.W, y = rnd(0.1, 0.5) * FX.H;
-        FX.burst({ x, y, n: 70, speed: 430, colors: [pick(RAINBOW), '#fff', '#ffe08a'], life: 1.3, size: 14 });
-        FX.ring(x, y, '#fff3cf', 130, 0.5, 8); SFX.impact(0.35); SFX.chain(g.chain + i);
+        FX.burst({ x, y, n: 70, speed: 430, colors: [pick(TINT.rainbow), '#fff', TINT.lead], life: 1.3, size: 14 });
+        FX.ring(x, y, TINT.ringPlat, 130, 0.5, 8); SFX.impact(0.35); SFX.chain(g.chain + i);
       });
-      at(3.4, () => { SFX.fanfare(12); FX.confetti(150, [...GOLD, ...PLAT]); FX.shake(10); vibrate(200); });
+      at(3.4, () => { SFX.fanfare(12); FX.confetti(150, [...TINT.gold, ...TINT.plat]); FX.shake(10); vibrate(200); });
       return 5;
     },
 
@@ -2468,16 +2583,16 @@
       at(0, () => { wheel.focus(c.index); });
       at(T, () => {
         wheel.unfocus(); dim('#00200f', 0.6, 0.12); FX.flash('#5af09a', 0.35 + p * 0.05, 0.4); SFX.win(p); SFX.impact(0.35 + p * 0.07);
-        FX.ring(o.x, o.y, '#5af09a', 340 + p * 50, 0.7, 18 + p * 3); FX.confetti(70 + p * 45, [...GREEN, ...(p >= 3 ? RAINBOW : [])]);
+        FX.ring(o.x, o.y, '#5af09a', 340 + p * 50, 0.7, 18 + p * 3); FX.confetti(70 + p * 45, [...GREEN, ...(p >= 3 ? TINT.rainbow : [])]);
         FX.burst({ x: o.x, y: o.y, n: 50 + p * 28, speed: 480 + p * 60, colors: GREEN, life: 1.2, size: 14 });
-        if (p >= 2) FX.rays(o.x, o.y, p >= 5 ? GOLD : GREEN, 1.4 + p * 0.1, 0.14 + p * 0.02);
+        if (p >= 2) FX.rays(o.x, o.y, p >= 5 ? TINT.gold : GREEN, 1.4 + p * 0.1, 0.14 + p * 0.02);
         if (p >= 3) FX.shake(p * 2);
         vibrate(p >= 3 ? [60, 40, 60, 40, 120] : 60);
         title = text.title(['STOP', '+0'], 'c-green', [16 + p, moneySize(totalOf(g.finished))]);
       });
       countUp(during, T + 0.15, len, () => title, 1, totalOf(g.finished), g.finished.reward);
       for (let i = 0; i < p - 2; i++) at(T + 0.35 + i * 0.24, () => {
-        FX.burst({ x: rnd(0.1, 0.9) * FX.W, y: rnd(0.12, 0.45) * FX.H, n: 55, speed: 400, colors: [pick(RAINBOW), '#fff'], life: 1.1, size: 13 }); SFX.impact(0.25);
+        FX.burst({ x: rnd(0.1, 0.9) * FX.W, y: rnd(0.12, 0.45) * FX.H, n: 55, speed: 400, colors: [pick(TINT.rainbow), '#fff'], life: 1.1, size: 13 }); SFX.impact(0.25);
       });
       return T + len + 0.85;
     },
@@ -2530,8 +2645,8 @@
         SFX.count(1); SFX.impact(0.3);
       });
       if (all > 0) at(end + 0.6, () => {
-        title.children[2].style.visibility = ''; dim('#2a1d00', 0.8, 0.3); SFX.win(1); vibrate(60);
-        FX.burst({ x: o.x, y: o.y, n: 70, speed: 430, colors: GOLD, life: 1.1, size: 14 });
+        title.children[2].style.visibility = ''; dim(TINT.dimGold3, 0.8, 0.3); SFX.win(1); vibrate(60);
+        FX.burst({ x: o.x, y: o.y, n: 70, speed: 430, colors: TINT.gold, life: 1.1, size: 14 });
       });
       return end + (all > 0 ? 1.7 : 1.1);
     },
@@ -2632,6 +2747,7 @@
     await playFlip(r.outcome);
     endFlip(r.outcome.before.wheel);
   }
+  const autoOn = () => save.settings.auto || fast;
   function endFlip(was) {
     const g = save.flip.game;
     if (g.finished) { showFlipResult(); return; }
@@ -2719,19 +2835,22 @@
 
   /** 決まっている停止位置 p まで回し、止まったら done を呼ぶ。level が高いほど、回転中の音を厚くする */
   function rotate(p, w, done, level) {
-    const T = save.settings.short ? SPIN_TIME_SHORT : SPIN_TIME;
+    const T = save.settings.short ? SPIN_TIME_SHORT : SPIN_TIME;      // 終点と回転数は、ここで決めたまま変えない
     const from = wheel.rot % 360, to = L.spinEnd(from, p.index, p.offset, w, save.settings.short ? 3 : 5);
-    let t = 0, last = L.indexAt(from, w), kick = 0, tense = false, beat = 0;
+    let t = 0, last = L.indexAt(from, w), kick = 0, tense = false, beat = 0, next = 0.25, heard = 0;
+    pace = T / FAST.spin;
+    if (fast) SFX.silence();      // 前の演出の音を、次のスピンに残さない
     SFX.start(); vibrate(20);
-    const task = addTask((dt) => {
-      t += dt;
+    const task = addTask((real) => {
+      const dt = real * warp();
+      t += dt; heard += real;
       const u = L.spinEase(t, T), rot = from + (to - from) * u;
       wheel.set(rot);
       const at = L.pointerAt(rot, w), s = at.index;
       if (!tense && t >= T - 1.05) { tense = true; $('app').classList.add('tense'); SFX.tension(1.1); }
-      if (level && !tense && t >= 0.25 + beat * (0.54 - level * 0.08)) SFX.drive(level, beat++);
+      if (level && !tense && t >= next) { next += (0.54 - level * 0.08) * (fast ? 2 : 1); SFX.drive(level, beat++); }
       kick *= Math.exp(-14 * dt);
-      if (s !== last) { last = s; kick = 1; SFX.tick(clamp01(t / T)); if (t > T - 1.2) vibrate(8); }
+      if (s !== last) { last = s; kick = 1; if (!fast || heard > 0.05) { heard = 0; SFX.tick(clamp01(t / T)); } if (t > T - 1.2) vibrate(8); }
       // 境界のピンが針を押し、通過した瞬間に弾かれる
       const reach = Math.min(5, at.width * 0.11), push = at.gap < reach ? 1 - at.gap / reach : 0;
       setNeedle(reduced.matches ? 0 : Math.max(kick, push) * -20);
@@ -2797,7 +2916,7 @@
   function renderChrome0() { $('spin').disabled = true; $('hope').hidden = true; $('spinLabel').textContent = 'SPIN'; }
 
   function callAgain() {
-    text.callout('もう一回!', save.game.mode === 'super' ? 'c-super' : save.game.mode === 'kakuhen' ? 'c-kakuhen' : 'c-gold');
+    if (!fast) text.callout('もう一回!', save.game.mode === 'super' ? 'c-super' : save.game.mode === 'kakuhen' ? 'c-kakuhen' : 'c-gold');
     armAuto();
   }
   /* 2つのタブが同時に自動で回すと、抽選が2回になる。先に名乗り、少し待っても自分のままなら回す */
@@ -2810,19 +2929,24 @@
     } catch (e) { /* 同上 */ }
     return true;
   }
-  function armAuto() {
+  /** 次のスピンを自動で始める。calm は、画面を切り替えた直後など、高速中でもふつうの長さだけ待つとき */
+  function armAuto(calm) {
     stopAuto();
     // 1回目は必ず自分で回す。フリップでは、回す人を選ぶ前と次のゲームには進まない
-    if (!save.settings.auto || phase !== 'idle' || !(view === 'chain' ? save.game.chain : view === 'flip' && save.flip.game.P)) return;
-    let t = 0, mine = null;
+    if (!autoOn() || phase !== 'idle' || !(view === 'chain' ? save.game.chain : view === 'flip' && save.flip.game.P)) return;
+    let t = 0, mine = null, due = 0;
     autoTask = addTask((dt) => {
       if (modalOpen()) { t = 0; mine = null; return; }      // 設定や履歴を見ている間は待つ
       t += dt;
-      if (view === 'flip' && t >= 0.7 && !mine) { mine = `${Math.random()}`; claim(mine); }
-      if (t < 0.8) return;
-      if (mine && !claimed(mine)) { t = 0; mine = null; return; }
+      const wait = fast && !calm ? FAST.wait : 0.8;
+      if (t < wait - 0.1) return;
+      if (!mine) { mine = `${Math.random()}`; claim(mine); due = Math.max(wait, t + 0.08); }
+      if (t < due) return;
+      if (!claimed(mine)) { t = 0; mine = null; return; }
       stopAuto();
-      if (save.settings.auto) startSpin();
+      if (!autoOn()) return;
+      readyAt = 0;      // 連打よけの待ち時間は、自動のときには要らない
+      startSpin();
     });
   }
 
@@ -2847,7 +2971,7 @@
       renderAll();
       if (f.finished) showFlipResult();
       else if (f.pending) runFlip();
-      else armAuto();
+      else armAuto(true);
       return;
     }
     wheel.show(g);
@@ -2868,6 +2992,7 @@
     view = v;
     persist();
     enter();
+    if (fast && view === 'chain') armAuto(true);      // 途中のゲームに戻ったら、続きから自動で回す
     // クロスフェード：新しい盤と数字を、少し奥から浮かび上がらせる
     motion(document.querySelector('.stage'), [{ opacity: 0, transform: 'scale(.94)' }, { opacity: 1, transform: 'none' }], 320);
     motion(document.querySelector(`.hud.${v}-only`), [{ opacity: 0, transform: 'translateY(-8px)' }, { opacity: 1, transform: 'none' }], 260);
@@ -2901,6 +3026,7 @@
     $('app').inert = m || !$('result').hidden || !$('rateResult').hidden || !$('flipResult').hidden;
     $('result').inert = $('rateResult').inert = $('flipResult').inert = m;
     for (const x of modals) if (!x.hidden) x.inert = !!asked;
+    $('fast').hidden = m || $('app').inert;      // 結果と設定などの画面では隠す
     document.body.classList.toggle('asking', !!asked && !sheetOpen());
   }
   /** 取り消せない操作の前に確かめる。ok を押したときだけ fn を実行する */
@@ -2938,6 +3064,7 @@
     if (APP) history.pushState({ modal: 1 }, '');      // アプリとして開いているときは「戻る」で閉じられるようにする
     if (m === $('historyModal')) { renderRateHistory(); renderFlipHistory(); renderRecords(); renderHistory(); disarmReset(); }
     if (m === $('helpModal')) { $('helpSpins').textContent = L.CONFIG.kakuhenSpins; $('helpSplit').textContent = pct(save.game.split[0] / 1000); $('helpLimit').textContent = save.game.limit; $('helpReward').textContent = save.settings.bonus ? `${fmt(save.settings.bonus)}ポイント・「${save.settings.hold === 'bet' ? '賭ける' : '守る'}」` : '0（ルーレットだけ）'; renderShows(); renderFlipHelp(); }
+    if (m === $('settingsModal')) renderSkins();
     if (m === $('settingsModal') && view === 'flip') { $('flFightMsg').textContent = $('flMsg').textContent = ''; renderFlipTune(save.flip.settings); }
     m.firstElementChild.scrollTop = m === $('helpModal') && view === 'flip' ? $('helpFlip').offsetTop - 62 : 0;      // フリップの画面では、フリップの説明から見せる
     updateInert();
@@ -2957,6 +3084,7 @@
     $('helpFlipLimit').textContent = s.limit;
     $('helpFlipAvg').textContent = `${signed(points(st.avg, s.base))}点（基準の${minus2(st.avg)}倍）`;
     $('helpFlipPlus').textContent = pct(st.plus);
+    $('helpFlipTurns').textContent = `${st.turns.toFixed(2)}回`;
     $('helpFlipRisk').textContent = pct(st.odds.reduce((x, o) => x + (o.k === 'lose' || o.k === 'reverse' ? o.p : 0), 0));
     $('helpFlipOdds').innerHTML = Object.keys(FLIP_NAME).map((k) => {
       const odds = new Map();
@@ -3201,7 +3329,7 @@
     remove: (id) => editFight({ type: 'remove', k: id }),
   });
   $('flAddItem').addEventListener('click', () => editFight({ type: 'add', k: $('flNew').value }));
-  const draftFlip = (patch) => renderFlipTune(L.flipSettings(save.flip.settings, patch), true);
+  const draftFlip = (patch) => renderFlipTune(L.flipSettings(save.flip.settings, patch, true), true);
   const flipAvg = () => toAvg(Number($('flAvgRange').value), L.flipRange(save.flip.settings));
   live('flAvgRange', () => draftFlip({ avg: flipAvg() }), () => changeFlip({ avg: flipAvg() }));
   live('flSpread', () => draftFlip({ spread: Number($('flSpread').value) }), () => changeFlip({ spread: Number($('flSpread').value) }));
@@ -3210,7 +3338,16 @@
     $('flAvg').value = points(L.flipStats(save.flip.settings).avg, save.flip.settings.base);
   });
   $('flAvg').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('flAvg').blur(); });
-  $('flTuneReset').addEventListener('click', () => changeFlip({ avg: null, spread: 50, items: null }, '標準の配分に戻しました'));
+  const flipTurns = () => { const r = L.flipTurnsRange(save.flip.settings); return r.min + ((r.max - r.min) * Number($('flTurnsRange').value)) / 1000; };
+  live('flTurnsRange', () => draftFlip({ turns: flipTurns() }), () => changeFlip({ turns: flipTurns() }));
+  $('flTurns').addEventListener('change', () => {
+    if ($('flTurns').value !== '') changeFlip({ turns: Number($('flTurns').value) });
+    $('flTurns').value = L.flipStats(save.flip.settings).turns.toFixed(2);
+  });
+  $('flTurns').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('flTurns').blur(); });
+  // 「自動」を外すと、今の回数をそのまま指定値にする
+  $('flTurnsAuto').addEventListener('click', () => { const s = save.flip.settings; changeFlip({ turns: s.turns === null ? L.flipStats(s).turns : null }); });
+  $('flTuneReset').addEventListener('click', () => changeFlip({ avg: null, spread: 50, turns: null, items: null }, '標準の配分に戻しました'));
   $('tabFlip').addEventListener('click', () => setView('flip'));
   $('flPickList').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) (flipStep() === 'payers' ? pickPayer : pickWinner)(Number(b.dataset.id)); });
   $('flPayAll').addEventListener('click', () => pickPayer('all'));
@@ -3313,6 +3450,7 @@
   });
 
   $('spin').addEventListener('click', startSpin);
+  $('fast').addEventListener('click', () => setFast(!fast));
   $('again').addEventListener('click', again);
   // 針は、指が触れた瞬間に止める。同じタップの click で続きまで飛ばさない
   let stopped = false;
@@ -3354,7 +3492,7 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && asked) answer(false);
     else if (e.key === 'Escape' && modalOpen()) closeModals();
-    else if ((e.key === ' ' || e.key === 'Enter') && active && !modalOpen() && !e.repeat && document.activeElement !== $('skip')) { e.preventDefault(); active.skip(); }
+    else if ((e.key === ' ' || e.key === 'Enter') && active && !modalOpen() && !e.repeat && ![$('skip'), $('fast')].includes(document.activeElement)) { e.preventDefault(); active.skip(); }
   });
 
   // 音は最初の操作で有効化。iOS では中断から戻ったときも次の操作で復帰する
@@ -3363,7 +3501,18 @@
     if (document.hidden) { SFX.suspend(); if (navigator.vibrate) vibrate(0); }
     else { SFX.resume(); lastTs = 0; adoptIfIdle(); }
   });
-  window.addEventListener('storage', (e) => { if (e.key === STORE_KEY || e.key === null) adoptIfIdle(); });
+  window.addEventListener('storage', (e) => {
+    if (e.key === STORE_KEY || e.key === null) adoptIfIdle();
+    if (e.key === Skin.KEY || e.key === null) { Skin.read(); useSkin(); }
+  });
+  $('skinList').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && b.dataset.id !== Skin.id) { Skin.set(b.dataset.id); useSkin(); } });
+  {
+    // カスタムの色。選んでいる間は1コマに1回だけ反映し、決まったら保存する
+    let due = false;
+    const pickColors = (keep) => { const c = Skin.custom; for (const el of $('skinCustom').querySelectorAll('input')) c[el.dataset.c] = el.value; Skin.set('custom', c, keep); useSkin(); };
+    $('skinCustom').addEventListener('input', () => { if (due) return; due = true; requestAnimationFrame(() => { due = false; if (Skin.id === 'custom') pickColors(false); }); });
+    $('skinCustom').addEventListener('change', () => pickColors(true));
+  }
   // 数字のフォントは端末ごとに上下の位置が違うので、測って中央に合わせる（倍率の上が欠けないように）
   try {
     const x = document.createElement('canvas').getContext('2d');
@@ -3371,7 +3520,7 @@
     const m = x.measureText('8'), dy = (m.actualBoundingBoxAscent - m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) / 200;
     if (Math.abs(dy) < 0.3) document.documentElement.style.setProperty('--num-dy', dy.toFixed(3));
   } catch (e) { /* 測れない端末ではそのまま */ }
-  window.addEventListener('resize', () => { FX.resize(); if (stage) stage.again(); for (const id of ['total', 'points', 'pointsOf', 'hope', 'resTitle', 'resReward', 'resRoulette', 'resSum', 'resDelta', 'resTotal', 'rateLo', 'rateMean', 'rateHi', 'rrValue']) fit($(id));
+  window.addEventListener('resize', () => { FX.resize(); placeFast(); if (stage) stage.again(); for (const id of ['spinLabel', 'hope', 'total', 'points', 'pointsOf', 'resTitle', 'resReward', 'resRoulette', 'resSum', 'resDelta', 'resTotal', 'rateLo', 'rateMean', 'rateHi', 'rrValue']) fit($(id));
     fit($('rateNow').parentNode);
     if (view === 'flip') {
       for (const id of ['flA', 'flB', 'flC', 'flTitle', 'flDelta', 'flPay']) fit($(id));
