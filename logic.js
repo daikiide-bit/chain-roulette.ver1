@@ -48,6 +48,9 @@
       croon:  { a: 22, b: 4 },
       notice: { a: 5, b: 0 },
     },
+    // タップしてから止まるまでの移動量に足す「ずれ」。幅 = 1周期 × timing。1 なら、どこで止めても割合は同じ。0 なら、いつも同じだけ進む
+    timing: { none: 1, weak: 0.9, strong: 0 },
+    period: { panel: 2, door: 2, croon: 1 },      // 針が元の位置・向きに戻るまでの移動量（往復は2、回転は1）
     kakuhenSpins: 3,            // 確変の継続スピン数
     limits: [5, 7, 10],         // 選択できる連チャン上限
     base: { min: 1, max: 1000000 },
@@ -78,6 +81,7 @@
       split: { reverse: 250, zero: 125 },      //「確変?!」のうち逆払い・×0 になる割合（0.1%単位）。残りが確変
       base: 100, limit: 7, kakuhen: true,
       vary: true,               //「確変?!」の演出。true: 期待度で変化、false: パネルのみ
+      timing: 'weak',           // タイミングの影響。none: なし、weak: 弱、strong: 強
       sound: true, vibrate: true, short: false, auto: false,
     },
   };
@@ -148,8 +152,13 @@
     while (i < t.length - 1 && x >= t[i].w) x -= t[i++].w;
     return { show: t[i].k, split: t[i].split };
   }
-  /** 今の「確変?!」の演出と割合。plain は期待度を表さないパネル（設定が「パネルのみ」・演出を選ぶ前の保存データ） */
-  const showOf = (g) => (g.pending && g.pending.show ? { show: g.pending.show, split: g.pending.split, plain: !!g.pending.plain } : { show: 'panel', split: g.split, plain: true });
+  /** 移動量のずれ。幅の中から、どこも等しく選ぶ。タップの前に選んで保存しておく */
+  const drawSlip = (show, timing) => ((u32() + 0.5) / 4294967296 - 0.5) * (CONFIG.period[show] || 0) * CONFIG.timing[timing] + 0;
+  /** 今の「確変?!」の演出・割合・ずれ。plain は期待度を表さないパネル（設定が「パネルのみ」・演出を選ぶ前の保存データ） */
+  const showOf = (g) => {
+    const p = g.pending;
+    return p && p.show ? { show: p.show, split: p.split, plain: !!p.plain, slip: p.slip || 0 } : { show: 'panel', split: g.split, plain: true, slip: 0 };
+  };
   /** 帯の上の、どこも等しく出る位置（自動で止めるとき用） */
   const randomSpot = () => (randomInt(1000000) + 0.5) / 1000000;
   /** 抽選が「確変?!」に止まり、針を止めるのを待っているか。必ず同じ結果になる割合なら待たない */
@@ -224,7 +233,8 @@
       mult: 1, chain: 0, mode: 'normal', left: 0,
       hadKakuhen: false, hadSuper: false,
       rotation: offBorder(rotation || 0, table[settings.kakuhen ? 'normal' : 'noKakuhen'].w),
-      pending: null,    // 回転前に保存する抽選結果 { id, index, offset }。「確変?!」なら演出 { show, split, plain } も入る
+      shows: [],        // このゲームで出た「確変?!」の演出（履歴に残す）
+      pending: null,    // 回転前に保存する抽選結果 { id, index, offset }。「確変?!」なら演出 { show, split, plain, slip } も入る
       finished: null,   // { result: 'stop'|'reverse'|'zero'|'complete', delta, via }。via は「確変?!」から分岐した印
     };
   }
@@ -908,7 +918,9 @@
    * 設定・履歴・記録・進行中ゲームを1つにまとめ、常に一括で書き込む。
    * 「結果の確定」と「合計への加算」がずれて保存されることを防ぐため。 */
   /** games・plus・sum は実績の集計用（集計を始めてからのゲームだけを数える） */
-  const newRecords = () => ({ total: 0, best: 0, games: 0, plus: 0, sum: 0 });
+  /** shows は演出ごとの [出た回数, 確変に入った回数] */
+  const newRecords = () => ({ total: 0, best: 0, games: 0, plus: 0, sum: 0, shows: Object.fromEntries(Object.keys(CONFIG.shows).map((k) => [k, [0, 0]])) });
+  const isShow = (k) => typeof k === 'string' && Object.keys(CONFIG.shows).includes(k);
 
   function newSave() {
     const settings = Object.assign({}, CONFIG.defaults);
@@ -933,7 +945,10 @@
       offset: randomOffset(),
     };
     const game = Object.assign({}, g, { pending });
-    if (waitsTap(game)) Object.assign(pending, save.settings.vary ? drawShow(g.split) : { show: 'panel', split: g.split.slice(), plain: true });
+    if (waitsTap(game)) {
+      Object.assign(pending, save.settings.vary ? drawShow(g.split) : { show: 'panel', split: g.split.slice(), plain: true });
+      pending.slip = drawSlip(pending.show, save.settings.timing);
+    }
     return Object.assign({}, save, { game });
   }
 
@@ -944,21 +959,27 @@
     if (!p || p.id !== spinId) return { save, outcome: null };
     const wait = waitsTap(g);
     if (wait && !Number.isFinite(spot)) return { save, outcome: null };
-    const outcome = applyCell(Object.assign({}, g, { pending: null }), p.index, wait ? branchAt(showOf(g).split, spot) : 0);
+    const { show, split } = showOf(g), branch = wait ? branchAt(split, spot) : 0;
+    const outcome = applyCell(Object.assign({}, g, { pending: null, shows: (g.shows || []).concat(wait ? show : []) }), p.index, branch);
     outcome.after.rotation = stopAngle(p.index, p.offset, tableOf(g).w);
     const next = Object.assign({}, save, { game: outcome.after });
+    if (wait) {
+      const [n, hit] = save.records.shows[show];
+      next.records = Object.assign({}, save.records, { shows: Object.assign({}, save.records.shows, { [show]: [n + 1, hit + (branch === 0 ? 1 : 0)] }) });
+    }
     const f = outcome.after.finished;
     if (f && !save.history.some((h) => h.id === g.id)) {
       const a = outcome.after;
       next.history = [{
         id: a.id, result: f.result, chain: a.chain, mult: a.mult, delta: f.delta,
-        kakuhen: a.hadKakuhen, super: a.hadSuper, via: !!f.via,
+        kakuhen: a.hadKakuhen, super: a.hadSuper, via: !!f.via, shows: a.shows,
       }].concat(save.history).slice(0, CONFIG.historySize);
-      const R = save.records;
+      const R = next.records || save.records;
       next.records = {
         total: R.total + f.delta,
         best: Math.max(R.best, a.chain),
         games: R.games + 1, plus: R.plus + (f.delta > 0 ? 1 : 0), sum: R.sum + f.delta,
+        shows: R.shows,
       };
       if (R.best > 0 && a.chain > R.best) a.finished = Object.assign({}, f, { newBest: true });
     }
@@ -989,6 +1010,7 @@
     delete p.split;
     if (p.items === null) { p.pins = {}; p.split = CONFIG.defaults.split; } else delete p.items;
     if ('base' in p) { p.base = clampBase(p.base); if (p.base === null) delete p.base; }
+    if ('timing' in p && !Object.keys(CONFIG.timing).includes(p.timing)) delete p.timing;
     if ('limit' in p && !CONFIG.limits.includes(p.limit)) delete p.limit;
     if ('spread' in p) { p.spread = clampSpread(p.spread); if (p.spread === null) delete p.spread; }
     if ('avg' in p && p.avg !== null && !Number.isFinite(p.avg)) delete p.avg;
@@ -1008,6 +1030,7 @@
     for (const k of ['kakuhen', 'vary', 'sound', 'vibrate', 'short', 'auto']) {
       if (typeof r[k] === 'boolean') s.settings[k] = r[k];
     }
+    if (typeof r.timing === 'string' && Object.keys(CONFIG.timing).includes(r.timing)) s.settings.timing = r.timing;
     if (CONFIG.limits.includes(r.limit)) s.settings.limit = r.limit;
     if (typeof r.base === 'number' && clampBase(r.base) !== null) s.settings.base = clampBase(r.base);
     if (clampSpread(r.spread) !== null) s.settings.spread = clampSpread(r.spread);
@@ -1020,13 +1043,18 @@
     if (Array.isArray(raw.history)) {
       s.history = raw.history.filter((h) => h && typeof h.id === 'string'
         && ['stop', 'reverse', 'zero', 'complete'].includes(h.result)
-        && [h.chain, h.mult, h.delta].every(Number.isFinite)).slice(0, CONFIG.historySize);
+        && [h.chain, h.mult, h.delta].every(Number.isFinite)).slice(0, CONFIG.historySize)
+        .map((h) => ('shows' in h ? Object.assign({}, h, { shows: Array.isArray(h.shows) ? h.shows.filter(isShow).slice(0, 10) : [] }) : h));
     }
     const rec = raw.records || {};
     if (Number.isFinite(rec.total)) s.records.total = rec.total;
     if (Number.isFinite(rec.best)) s.records.best = rec.best;
     if ([rec.games, rec.plus, rec.sum].every(Number.isFinite) && rec.games >= rec.plus && rec.plus >= 0) {
       s.records.games = rec.games; s.records.plus = rec.plus; s.records.sum = rec.sum;
+    }
+    if (rec.shows && typeof rec.shows === 'object') for (const k of Object.keys(s.records.shows)) {
+      const x = rec.shows[k];
+      if (Array.isArray(x) && x.length === 2 && x.every((n) => Number.isInteger(n) && n >= 0) && x[1] <= x[0]) s.records.shows[k] = [x[0], x[1]];
     }
     s.rate = sanitizeRate(raw.rate);
     if (raw.view === 'rate') s.view = 'rate';
@@ -1040,6 +1068,7 @@
       if (inProgress(s.game) || s.game.finished) s.game = Object.assign({}, s.game, { split: [1000, 0, 0] });
       else s.game = newGame(s.settings, s.game.rotation);
     }
+    s.game = Object.assign({}, s.game, { shows: Array.isArray(s.game.shows) ? s.game.shows.filter(isShow).slice(0, 10) : [] });
     // 分岐先を回転前に決めていた頃の形式：タップで決めるので使わない
     const p = s.game.pending;
     if (p && ('branch' in p || !validShow(p))) s.game = Object.assign({}, s.game, { pending: { id: p.id, index: p.index, offset: p.offset } });
@@ -1048,7 +1077,8 @@
 
   /** 演出の記号と割合が正しくそろっているか。どちらかが壊れていれば、演出を選ぶ前の形式として扱う */
   const validShow = (p) => p.show === undefined || (typeof p.show === 'string' && Object.keys(CONFIG.shows).includes(p.show) && Array.isArray(p.split) && p.split.length === 3
-    && p.split.every((x) => Number.isFinite(x) && x >= 0) && Math.abs(sum(p.split) - 1000) < 1e-6);
+    && p.split.every((x) => Number.isFinite(x) && x >= 0) && Math.abs(sum(p.split) - 1000) < 1e-6
+    && (p.slip === undefined || (Number.isFinite(p.slip) && Math.abs(p.slip) <= 1)));
 
   const validWidths = (w, n) => Array.isArray(w) && w.length === n
     && w.every((x) => Number.isInteger(x) && x > 0) && sum(w) === FULL;
@@ -1085,7 +1115,7 @@
 
   return {
     CONFIG, multOf, canUse, randomInt, randomOffset, drawIndex, wheelKey, tableOf, continueRate,
-    BRANCHES, splitOf, branchAt, showTable, showOf, randomSpot, waitsTap, cellGeo, pointerAt, analyze, avgRange, editChain, editSplit,
+    BRANCHES, splitOf, branchAt, showTable, showOf, drawSlip, randomSpot, waitsTap, cellGeo, pointerAt, analyze, avgRange, editChain, editSplit,
     stopAngle, indexAt, spinEnd, spinEase, newGame, inProgress, applyCell, themeOf, expectedValue,
     rateTable, rateMeanRange, changeRate, editRate, beginRate, commitRate, clearRate,
     newSave, sanitize, beginSpin, commitSpin, nextGame, changeSettings, resetRecords, clampBase,

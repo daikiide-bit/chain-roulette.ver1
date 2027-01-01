@@ -154,14 +154,14 @@ test('演出：回転前に保存され、再読込しても変わらず、そ�
 
 test('演出：「パネルのみ」は設定の割合のまま。演出のない古い保存データや壊れたデータは、パネルで続ける', () => {
   const s0 = L.changeSettings(L.newSave(), { vary: false }), s = L.beginSpin(s0, KAKU(s0));
-  assert.deepEqual(L.showOf(s.game), { show: 'panel', split: [625, 250, 125], plain: true });
+  assert.deepEqual(L.showOf(s.game), { show: 'panel', split: [625, 250, 125], plain: true, slip: s.game.pending.slip });
   assert.equal(L.sanitize(JSON.parse(JSON.stringify(s0))).settings.vary, false);
   const { id, index, offset } = s.game.pending;
   for (const bad of [{}, { show: 'none', split: [1000, 0, 0] }, { show: 'croon' }, { show: 'croon', split: [1, 2, 3] }, { show: 'door', split: [1100, -100, 0] }, { show: 'constructor', split: [1000, 0, 0] }, { branch: 1 }]) {
     const o = JSON.parse(JSON.stringify(s)); o.game.pending = Object.assign({ id, index, offset }, bad);
     const t = L.sanitize(o);
     assert.deepEqual(t.game.pending, { id, index, offset });
-    assert.deepEqual(L.showOf(t.game), { show: 'panel', split: [625, 250, 125], plain: true });
+    assert.deepEqual(L.showOf(t.game), { show: 'panel', split: [625, 250, 125], plain: true, slip: 0 });
     assert.equal(L.commitSpin(t, id, 0.7).outcome.cell, 'reverse');
   }
 });
@@ -170,6 +170,70 @@ test('演出：種類の設定は、平均点数と分散度の計算を変え�
   const a = L.analyze(S({})), b = L.analyze(S({ vary: false }));
   assert.deepEqual([a.avg, a.sd, a.plus], [b.avg, b.sd, b.plus]);
   for (const [limit, avg] of [[5, 3.716], [7, 7.814], [10, 31.468]]) near(L.analyze(S({ limit })).avg, avg, 0.001);
+});
+
+/* ---- タップしてから止まるまでの「ずれ」 ---- */
+const bounce = (s) => { const m = s - 2 * Math.floor(s / 2); return m <= 1 ? m : 2 - m; }, around = (s) => s - Math.floor(s);
+const MOVE = { panel: { V: 2.4, pos: bounce }, door: { V: 1.5, pos: bounce }, croon: { V: 0.42, pos: around } };
+/** n 回、aim(演出, 確変の区画の中心) の位置でタップする。D は、ずれがないときに aim がそのまま結果になるように 0 とみなす */
+function aimed(timing, n, aim, split) {
+  const s = L.changeSettings(L.newSave(), { timing }), i = KAKU(s), base = split ? Object.assign({}, s, { game: Object.assign({}, s.game, { split }) }) : s;
+  const by = Object.fromEntries(SHOWS.map((k) => [k, [0, 0]])), all = [0, 0];
+  for (let c = 0; c < n; c++) {
+    const p = L.beginSpin(base, i).game.pending, m = MOVE[p.show];
+    const x = m ? m.pos(aim(p.show, p.split[0] / 2000, m.V) + p.slip) : L.randomSpot(), hit = L.branchAt(p.split, x) === 0 ? 1 : 0;
+    by[p.show][0]++; by[p.show][1] += hit; all[0]++; all[1] += hit;
+  }
+  return { all: all[1] / all[0], rate: (k) => by[k][1] / by[k][0] };
+}
+const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(6.2831853 * Math.random());
+
+test('ずれ：無作為にタップした100万回で、全体と演出ごとの確変率が変わらない', () => {
+  const r = aimed('weak', 1000000, (k) => Math.random() * L.CONFIG.period[k]);
+  near(r.all, 0.625, 0.003, '全体');
+  for (const [k, rate] of [['panel', 0.5], ['door', 0.69], ['croon', 0.902]]) near(r.rate(k), rate, 0.007, k);
+});
+
+test('ずれ：「弱」で確変の中心を狙うと少し有利。「なし」では、どこを狙っても変わらない', () => {
+  const weak = aimed('weak', 400000, (k, mid, V) => mid + gauss() * 0.05 * V).all;
+  assert.ok(weak > 0.66 && weak < 0.72, `弱 ${weak}`);
+  for (const at of [0, 0.25, 0.7, 1.2, 1.9]) near(aimed('none', 300000, () => at).all, 0.625, 0.005, `なし ${at}`);
+  near(aimed('none', 300000, (k, mid) => mid).all, 0.625, 0.005, 'なし 中心');
+  assert.ok(aimed('strong', 20000, (k, mid) => mid).all === 1, '強 は、いつも同じだけ進む');
+});
+
+test('ずれ：回転前に保存し、再読込しても変わらない。古い保存データは 0、壊れた値は捨てる', () => {
+  const s0 = L.newSave();
+  assert.equal(s0.settings.timing, 'weak');
+  for (const [timing, r] of Object.entries(L.CONFIG.timing)) {
+    const s1 = L.changeSettings(s0, { timing }), seen = {};
+    for (let c = 0; c < 3000; c++) { const p = L.beginSpin(s1, KAKU(s1)).game.pending, w = ((L.CONFIG.period[p.show] || 0) * r) / 2; assert.ok(Math.abs(p.slip) <= w, `${timing} ${p.slip}`); seen[p.show] = Math.max(seen[p.show] || 0, Math.abs(p.slip)); if (c < 50) assert.deepEqual(L.sanitize(JSON.parse(JSON.stringify(L.beginSpin(s1, KAKU(s1))))).settings.timing, timing); }
+    if (r) assert.ok(seen.panel > 0.95 * r, `${seen.panel}`);
+  }
+  const s = L.beginSpin(s0, KAKU(s0)), t = L.changeSettings(s, { timing: 'strong' });
+  assert.deepEqual([t.settings.timing, t.game.pending], ['strong', s.game.pending], '変更は次のスピンから');
+  assert.deepEqual(L.sanitize(JSON.parse(JSON.stringify(s))).game.pending, s.game.pending);
+  const old = JSON.parse(JSON.stringify(s)); delete old.game.pending.slip;
+  assert.deepEqual([L.showOf(L.sanitize(old).game).slip, L.sanitize(old).game.pending.show], [0, s.game.pending.show]);
+  old.game.pending.slip = 'x'; assert.equal(L.sanitize(old).game.pending.show, undefined);
+  assert.equal(L.changeSettings(s0, { timing: 'toString' }).settings.timing, 'weak');
+});
+
+test('記録：演出ごとの回数と確変に入った回数を数え、履歴にも残す。古いデータは 0 回、リセットで消える', () => {
+  const zero = { panel: [0, 0], door: [0, 0], croon: [0, 0], notice: [0, 0] };
+  let s = L.newSave(); assert.deepEqual(s.records.shows, zero);
+  const put = (save, show, split, x) => { const b = L.beginSpin(save, KAKU(save)); b.game.pending = Object.assign({}, b.game.pending, { show, split, slip: 0 }); const r = L.commitSpin(b, b.game.pending.id, x); assert.equal(L.commitSpin(r.save, b.game.pending.id, x).outcome, null); return r.save; };
+  s = put(s, 'croon', [900, 60, 40], 0.1);
+  assert.deepEqual([s.records.shows.croon, s.game.shows, s.history.length], [[1, 1], ['croon'], 0]);
+  s = Object.assign({}, s, { game: Object.assign({}, s.game, { mode: 'normal', left: 0 }) });
+  s = put(s, 'panel', [500, 300, 200], 0.99);
+  assert.deepEqual([s.records.shows, s.history[0].shows, s.records.games], [Object.assign({}, zero, { croon: [1, 1], panel: [1, 0] }), ['croon', 'panel'], 1]);
+  assert.deepEqual(L.sanitize(JSON.parse(JSON.stringify(s))), s);
+  const old = JSON.parse(JSON.stringify(s)); delete old.records.shows; delete old.history[0].shows; delete old.game.shows;
+  const t = L.sanitize(old); assert.deepEqual([t.records.shows, t.records.games, t.history.length, t.game.shows], [zero, 1, 1, []]);
+  old.records.shows = { panel: [1, 5], door: 'x', croon: [3, 2], toString: [1, 1] }; old.history[0].shows = ['croon', '<b>', 3];
+  assert.deepEqual([L.sanitize(old).records.shows, L.sanitize(old).history[0].shows], [Object.assign({}, zero, { croon: [3, 2] }), ['croon']]);
+  assert.deepEqual(L.resetRecords(s).records.shows, zero);
 });
 
 test('「確変?!」：分岐の割合を変えられ、平均・継続率・盤面に反映される', () => {
@@ -294,7 +358,7 @@ test('×0（帳消し）は、それまでの獲得予定を0にして終了す�
   }
   let s = L.newSave();
   for (const c of ['x2', 'zero']) { s = L.beginSpin(s, L.tableOf(s.game).cells.indexOf(c)); s = L.commitSpin(s, s.game.pending.id).save; }
-  assert.deepEqual(s.records, { total: 0, best: 1, games: 1, plus: 0, sum: 0 });
+  assert.deepEqual(s.records, { total: 0, best: 1, games: 1, plus: 0, sum: 0, shows: { panel: [0, 0], door: [0, 0], croon: [0, 0], notice: [0, 0] } });
   assert.deepEqual([s.history[0].result, s.history[0].mult, s.history[0].delta], ['zero', 2, 0]);
   const re = L.sanitize(JSON.parse(JSON.stringify(s)));
   assert.deepEqual([re.history, re.game], [s.history, s.game]);
@@ -569,10 +633,10 @@ test('×0 を追加する前の保存データを引き継ぐ（進行中のゲ�
 test('実績の集計：ゲーム数・プラス回数・平均。旧データは合計を保ったまま0から数える', () => {
   let s = L.newSave();
   for (const i of [1, 1, 8]) { s = L.beginSpin(s, i); s = L.nextGame(L.commitSpin(s, s.game.pending.id).save); }
-  assert.deepEqual(s.records, { total: 100, best: 0, games: 3, plus: 2, sum: 100 });
+  assert.deepEqual(s.records, { total: 100, best: 0, games: 3, plus: 2, sum: 100, shows: { panel: [0, 0], door: [0, 0], croon: [0, 0], notice: [0, 0] } });
   const old = JSON.parse(JSON.stringify(s));
   old.records = { total: 5000, best: 4 };
-  assert.deepEqual(L.sanitize(old).records, { total: 5000, best: 4, games: 0, plus: 0, sum: 0 });
+  assert.deepEqual(L.sanitize(old).records, { total: 5000, best: 4, games: 0, plus: 0, sum: 0, shows: { panel: [0, 0], door: [0, 0], croon: [0, 0], notice: [0, 0] } });
 });
 
 test('自己ベストの更新は、過去の記録を超えたときだけ', () => {

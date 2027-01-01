@@ -406,7 +406,7 @@
   const FX = (() => {
     const cv = $('fx'), cx = cv.getContext('2d');
     let MAX = 620, scale = 1.5, slow = 0;
-    let W = 0, H = 0, items = [], parts = [], dirty = false, shakeAmp = 0, lastFlash = -9, now = 0, ambT = 0;
+    let W = 0, H = 0, items = [], parts = [], dirty = false, shakeAmp = 0, lastFlash = -9, now = 0, ambT = 0, quiet = false, paused = false;
     const glows = {};
 
     function resize() {
@@ -614,6 +614,18 @@
       return true;
     }
 
+    /** 常時効果を止める・戻す。止めるときは、残っている粒子を 0.3 秒で消す */
+    function calm(on) {
+      if (on && !quiet) for (const p of parts) p.f = 0.3;
+      quiet = on;
+      wake();
+    }
+    /** 粒子も揺れも、今の形のまま完全に止める */
+    function pause(on) {
+      paused = on;
+      if (on) { shakeAmp = 0; $('app').style.transform = ''; if (extra) extra.style.transform = ''; }
+      wake();
+    }
     /** 重い端末では、次の演出から解像度と粒子数を下げる（演出の途中では変えない） */
     function adapt() {
       if (slow > 18 && scale > 1) { scale = 1; MAX = 340; resize(); }
@@ -622,8 +634,9 @@
 
     function tick(dt) {
       now += dt;
+      if (paused) return false;
       if (parts.length > 60 && dt > 0.024) slow++;
-      const amb = ambient(dt);
+      const amb = !quiet && ambient(dt);
       if (shakeAmp > 0) {
         shakeAmp *= Math.exp(-5.2 * dt);
         if (shakeAmp < 0.4) shakeAmp = 0;
@@ -640,13 +653,13 @@
         };
         run(true);
         cx.globalCompositeOperation = 'lighter';
-        for (const p of parts) if (!p.k) { step(p, dt); if (p.t < p.life) { const u = 1 - p.t / p.life, s = p.s * (0.4 + 0.6 * u); cx.globalAlpha = Math.min(1, u * 1.6); cx.drawImage(glow(p.c), p.x - s / 2, p.y - s / 2, s, s); } }
+        for (const p of parts) if (!p.k) { step(p, dt); if (p.t < p.life) { const u = 1 - p.t / p.life, s = p.s * (0.4 + 0.6 * u); cx.globalAlpha = Math.min(1, u * 1.6) * (p.f === undefined ? 1 : p.f / 0.3); cx.drawImage(glow(p.c), p.x - s / 2, p.y - s / 2, s, s); } }
         cx.globalCompositeOperation = 'source-over';
         for (const p of parts) if (p.k) {
           step(p, dt);
           if (p.t < p.life) {
             const c = Math.cos(p.t * p.w), r = p.r + p.t * 1.5;
-            cx.globalAlpha = Math.min(1, (1 - p.t / p.life) * 3); cx.fillStyle = p.c;
+            cx.globalAlpha = Math.min(1, (1 - p.t / p.life) * 3) * (p.f === undefined ? 1 : p.f / 0.3); cx.fillStyle = p.c;
             const ax = Math.cos(r) * p.s * 0.5, ay = Math.sin(r) * p.s * 0.5, bx = -Math.sin(r) * p.s * 0.8 * c, by = Math.cos(r) * p.s * 0.8 * c;
             cx.beginPath(); cx.moveTo(p.x - ax - bx, p.y - ay - by); cx.lineTo(p.x + ax - bx, p.y + ay - by); cx.lineTo(p.x + ax + bx, p.y + ay + by); cx.lineTo(p.x - ax + bx, p.y - ay + by); cx.fill();
           }
@@ -660,14 +673,15 @@
     }
     function step(p, dt) {
       p.t += dt;
+      if (p.f !== undefined && (p.f -= dt) <= 0) p.t = p.life;
       const d = Math.exp(-p.drag * dt);
       p.vx *= d; p.vy = p.vy * d + p.g * dt;
       p.x += p.vx * dt; p.y += p.vy * dt;
     }
-    function clear() { items = []; parts = []; shakeAmp = 0; $('app').style.transform = ''; $('flash').style.opacity = 0; dirty = true; wake(); }
+    function clear() { items = []; parts = []; shakeAmp = 0; paused = false; $('app').style.transform = ''; $('flash').style.opacity = 0; dirty = true; wake(); }
 
     resize();
-    return { resize, adapt, tick, burst, confetti, ring, rays, orb, bolt, mesh, cracks, fling, breakCell, flash, shake, also, clear, get W() { return W; }, get H() { return H; } };
+    return { resize, adapt, tick, burst, confetti, ring, rays, orb, bolt, mesh, cracks, fling, breakCell, flash, shake, also, calm, pause, clear, get W() { return W; }, get H() { return H; } };
   })();
 
   /* ================================================================
@@ -723,6 +737,8 @@
     for (const b of $('kakuSeg').children) b.setAttribute('aria-pressed', (b.dataset.v === '1') === s.kakuhen);
     for (const b of $('varySeg').children) b.setAttribute('aria-pressed', (b.dataset.v === '1') === s.vary);
     slideTo($('limitSeg')); slideTo($('kakuSeg')); slideTo($('varySeg'));
+    for (const b of $('timingSeg').children) b.setAttribute('aria-pressed', b.dataset.v === s.timing);
+    slideTo($('timingSeg'));
     renderTune(s);
     for (const i of document.querySelectorAll('[data-set]')) i.checked = s[i.dataset.set];
     if (DEBUG) renderDebug();
@@ -928,6 +944,7 @@
     });
   }
 
+  const SHOW_NAME = { panel: ['青', 'パネル'], door: ['緑', '連打突破'], croon: ['赤', '段階クルーン'], notice: ['虹', '確定告知'] };
   const RESULT_NAME = { stop: 'STOP', reverse: '逆払い', zero: '×0 帳消し', complete: 'COMPLETE' };
   const badges = (k, s) => (k ? '<span class="badge k">確変</span>' : '') + (s ? '<span class="badge s">超確変</span>' : '');
 
@@ -938,11 +955,12 @@
     setNum('recGames', `${fmt(R.games)}回`);
     setNum('recAvg', R.games ? signed(Math.round(R.sum / R.games)) : '—');
     $('recPlus').textContent = R.games ? pct(R.plus / R.games) : '—';
+    $('recShows').innerHTML = Object.entries(R.shows).map(([k, [n, hit]]) => `<li data-k="${k}"><b>${SHOW_NAME[k][0]}</b><span>${SHOW_NAME[k][1]}</span><span>確変 <i>${n ? pct(hit / n) : '—'}</i></span><small>${fmt(n)}回出て、${fmt(hit)}回確変</small></li>`).join('');
     $('recTheory').textContent = `今の設定での計算値は、平均${signed(points(a.avg, s.base))}点・プラス率${pct(a.plus)}です。`;
   }
 
   function renderHistory() {
-    $('historyList').innerHTML = save.history.map((h) => `<li class="${h.result}"><span class="r">${RESULT_NAME[h.result]}${badges(h.kakuhen, h.super)}</span>`
+    $('historyList').innerHTML = save.history.map((h) => `<li class="${h.result}"><span class="r">${RESULT_NAME[h.result]}${badges(h.kakuhen, h.super)}${h.shows && h.shows.length ? `<span class="sh" role="img" aria-label="確変?!の演出 ${h.shows.map((k) => SHOW_NAME[k][1]).join('、')}">${h.shows.map((k) => `<b data-k="${k}">${SHOW_NAME[k][0]}</b>`).join('')}</span>` : ''}</span>`
       + `<span class="d">${signed(h.delta)}</span><span class="m">${h.via === true ? '確変?!から　' : ''}${Number(h.chain)}連チャン　×${fmt(h.mult)}</span></li>`).join('')
       || '<li class="empty">まだ履歴がありません。1ゲーム終わるとここに残ります。</li>';
   }
@@ -1095,6 +1113,7 @@
         if (name !== 'branch' || skipped) dim('#000', 0, skipped ? 0 : 0.2);      // 分岐のあとは、暗いまま結果の演出へつなぐ
         freeze(false);
         if (skipped) { SFX.silence(); FX.clear(); link = null; }
+        if (name !== 'branch') FX.calm(false);
         // この演出が見せるべき最終状態へ揃える
         if (c.finish) c.finish();
         else {
@@ -1161,7 +1180,8 @@
   /* ================================================================
    *「確変?!」の4つの演出（青：パネル、緑：連打突破、赤：段階クルーン、虹：確定告知）
    * 演出の種類と割合は、回転前に logic.js が選んで保存してある。ここでは見せ方だけを決める。
-   * 結果は 0〜1 の位置 x が1つだけで決まる。x は「タップした瞬間の位置 s」＋「毎回同じ移動量 D」。
+   * 結果は 0〜1 の位置 x が1つだけで決まる。x は「タップした瞬間の位置 s」＋「移動量 D」＋「ずれ slip」。
+   * slip は毎回違い、回転前に logic.js が選んで保存してある（設定の「タイミングの影響」）。
    * ================================================================ */
   const BRANCH_TEXT = ['確変', '逆払い', '×0'], BRANCH_COLOR = ['#c884ff', '#ff2a44', '#aab6cf'];
   const INTRO = 1.2;      // 導入の長さ。このあと盤面が出て、タップを待つ
@@ -1206,7 +1226,7 @@
     const box = svgs[0].querySelector('g').getBBox(), pad = 15, vb = [box.x - pad - box.height * 0.02, box.y - pad * 0.4, box.width + pad * 2.4, box.height + pad * 0.8];
     svgs.forEach((s) => s.setAttribute('viewBox', vb.join(' ')));
     const board = el.querySelector('.sv-board'), ask = el.querySelector('.sv-ask'), stakes = el.querySelector('.sv-stakes');
-    const v = { el, title, svgs, heat, board, ask };
+    const v = { el, title, svgs, heat, board, ask, stakes };
     /** 題字を画面の中央に大きく置く */
     v.place = () => {
       const cs = getComputedStyle($('app')), W = v.W = FX.W, H = v.H = FX.H, wide = v.wide = W > H && H < 560;
@@ -1272,11 +1292,12 @@
   }
 
   /* 各演出は { w, h, html, colors, ask, label, V, D, pos, move, run } を返す。
-   * V: 位置 s が1秒に進む量、D: タップしてから止まるまでに進む量（いつも同じ）、pos: s を 0〜1 の位置に直す式 */
+   * V: 位置 s が1秒に進む量、D: タップしてから止まるまでに進む量（これに slip を足す）、pos: s を 0〜1 の位置に直す式 */
   const SHOWS = {
     /* ---- 青：パネル。光の枠が滑って止まる ---- */
-    panel(split) {
-      const w = 330, h = 232, V = reduced.matches ? 0.8 : 2.4, T = 2, D = (V * T) / 3;
+    panel(split, c, slip) {
+      // 同じ速さで流れ続け（1.02 + slip）、最後の T 秒でブレーキがかかる。ずれの分だけ、ブレーキの始まりが変わる
+      const w = 330, h = 232, V = reduced.matches ? 1.2 : 2.4, T = 1.6, SLOW = (V * T) / 2, D = 1.02 + SLOW;
       let from = 0, seg = -1, v, cards, mark, x = 0;
       const html = split.map((p, i) => {
         if (!p) return '';
@@ -1295,8 +1316,9 @@
         init(stage) { v = stage; cards = [...v.board.querySelectorAll('.pn')]; mark = v.board.querySelector('.pn-mark'); },
         move,
         run(s, x0, hit, at, during, R, reveal, close) {
-          const x1 = clearOf(split, hit, x0), goal = s + D + (x1 - x0) * (Math.floor(s + D) % 2 ? -1 : 1), stop = R + 0.1 + T;      // 補正は、滑り出す前の移動量に入れておく
-          during(R + 0.1, T, (u) => move(s + (goal - s) * easeOut(u)));
+          const x1 = clearOf(split, hit, x0), goal = s + D + slip + (x1 - x0) * (Math.floor(s + D + slip) % 2 ? -1 : 1);      // 補正は、同じ速さで流れる距離に入れておく
+          const brake = Math.max(0, (goal - s - SLOW) / V), stop = R + brake + T;
+          during(R, brake + T, (u) => { const t = u * (brake + T); move(u >= 1 ? goal : t < brake ? s + V * t : goal - SLOW * Math.pow(1 - (t - brake) / T, 2)); });
           at(stop - 0.6, () => { SFX.silence(); SFX.heart(1); vibrate(40); });
           at(stop - 0.2, () => { SFX.heart(1.2); vibrate(60); });
           during(stop - 0.6, 0.6, (u) => v.zoom(1 + 0.1 * u, w / 2, h / 2));
@@ -1314,11 +1336,12 @@
       };
     },
   };
-  /* ---- 緑：連打突破。1打目の勢いで針が走り、最後の一撃で止まる ---- */
-  SHOWS.door = (split, c) => {
+  /* ---- 緑：連打突破。1打目のあと鉄の蓋が閉じ、最後の一撃で蓋ごと割れて、止まった針が見える ---- */
+  SHOWS.door = (split, c, slip) => {
     const w = 320, h = 344, V = reduced.matches ? 0.7 : 1.5, D = reduced.matches ? 0.9 : 1.45, MASH = 1.8, STAGES = 7;
     const DX = 42, DY = 4, DW = 236, DH = 262;      // 扉の位置と大きさ
-    let v, meter, needle, door, cracks, glow, stage = 0, bonus = 0, seg = -1, from = 0;
+    const SHUT = 0.6, CLOSE = 0.16, TOTAL = STAGES - 2;      // 蓋が閉じ始める時刻、閉じる長さ、蓋に入るひびの数
+    let v, meter, needle, door, cracks, glow, lid, dents, stage = 0, bonus = 0, seg = -1, from = 0;
     const parts = split.map((p, i) => {
       if (!p) return '';
       const a = 0.5 + from / 2000, b = a + p / 2000, m = (a + b) / 2, arc = (b - a) * 6.283 * 100, n = i < 2 ? 2 + i : 1.6, size = Math.min(26, (arc * 0.86) / n);
@@ -1335,7 +1358,9 @@
       + [20, 60, 100, 136, 176, 216].map((x) => rivet(x, 108) + rivet(x, 189)).join('') + `<circle cx="118" cy="148" r="26" fill="url(#dC)" stroke="#241600" stroke-width="3"/><path d="M118 132l5 11 12 1-9 8 3 12-11-6-11 6 3-12-9-8 12-1z" fill="#241600"/></svg>`;
     const HUB = 172;      // 叩き始めたあとの、針の軸の高さ。ひびは全部ここから伸びる
     const html = `<div class="dr-glow"></div>${doorSvg}<svg class="dr-crack" viewBox="0 0 ${DW} ${DH}">${Array.from({ length: STAGES }, (_, i) => { const d = crackPath(118, HUB - DY, 3, 105 + i * 16, i * 0.9 + 0.5); return `<g opacity="0"><path d="${d}" stroke="#07120d" stroke-width="7"/><path d="${d}" stroke="#eafff2" stroke-width="2.4"/></g>`; }).join('')}</svg>`
-      + `<div class="dr-meter"><svg viewBox="-140 -140 280 156"><path d="${wedge(0, 138, 0.49, 1.01)}" fill="#0b0f1c" stroke="#ffe08a" stroke-width="3"/>${parts}<circle r="17" fill="#ffe08a" stroke="#2b1700" stroke-width="4"/></svg><i></i></div>`;
+      + `<div class="dr-meter"><svg viewBox="-140 -140 280 156"><path d="${wedge(0, 138, 0.49, 1.01)}" fill="#0b0f1c" stroke="#ffe08a" stroke-width="3"/>${parts}<circle r="17" fill="#ffe08a" stroke="#2b1700" stroke-width="4"/></svg><i></i>`
+      + `<svg class="dr-lid" viewBox="-140 -140 280 156"><defs><linearGradient id="dL" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#c3cbd8"/><stop offset=".45" stop-color="#6d7686"/><stop offset=".6" stop-color="#8d97a8"/><stop offset="1" stop-color="#3b424f"/></linearGradient></defs><path d="M-139 15V0A139 139 0 0 1 139 0V15Z" fill="url(#dL)" stroke="#11151d" stroke-width="3"/><path d="M-112 0A112 112 0 0 1 112 0M-60 0A60 60 0 0 1 60 0" fill="none" stroke="#1d232d" stroke-opacity=".6" stroke-width="4"/>${Array.from({ length: 9 }, (_, i) => { const a = Math.PI * (1 + (i + 0.5) / 9); return `<circle cx="${(Math.cos(a) * 125).toFixed(1)}" cy="${(Math.sin(a) * 125).toFixed(1)}" r="5" fill="#dfe5ee" stroke="#1d232d" stroke-width="2"/>`; }).join('')}${svgText('?!', 'y="-66" font-size="40" fill="#1d232d"')}`
+      + `<g fill="none" stroke-linejoin="round">${Array.from({ length: TOTAL }, (_, i) => { const d = crackPath(rnd(-30, 30), rnd(-85, -45), 3, 60 + i * 9, i * 1.3); return `<g opacity="0"><path d="${d}" stroke="#0c0f15" stroke-width="5"/><path d="${d}" stroke="#f4f8ff" stroke-width="1.8"/></g>`; }).join('')}</g></svg></div>`;
     const turn = (x) => { needle.style.transform = `rotate(${x * 180 - 90}deg)`; };
     const move = (s) => {
       const x = bounce(s), i = L.branchAt(split, x);
@@ -1345,6 +1370,7 @@
     const crack = (n, P) => {
       while (stage < Math.min(STAGES, n)) {
         cracks[stage++].setAttribute('opacity', 1);
+        if (stage > STAGES - TOTAL) dents[stage - 1 - STAGES + TOTAL].setAttribute('opacity', 1);
         const k = stage / STAGES;
         SFX.crack(); SFX.impact((0.3 + 0.45 * k) * P); FX.shake((4 + 9 * k) * P); vibrate(25 + 45 * k);
         motion(door, [{ transform: `scale(${1 - 0.02 - 0.03 * k})` }, { transform: 'none' }], 130);
@@ -1354,15 +1380,18 @@
     };
     return {
       w, h, html, V, D, pos: bounce, ask: '叩け!', label: 'タップで扉を叩く', press: MASH, move,
-      init(stage0) { v = stage0; const b = v.board; meter = b.querySelector('.dr-meter'); needle = meter.querySelector('i'); door = b.querySelector('.dr'); cracks = [...b.querySelectorAll('.dr-crack g')]; glow = b.querySelector('.dr-glow'); },
+      init(stage0) { v = stage0; const b = v.board; meter = b.querySelector('.dr-meter'); needle = meter.querySelector('i'); door = b.querySelector('.dr'); cracks = [...b.querySelectorAll('.dr-crack g')]; glow = b.querySelector('.dr-glow'); lid = b.querySelector('.dr-lid'); dents = [...lid.querySelectorAll('g > g')]; },
       /** 2打目以降。ひびと音だけで、結果は変わらない */
       tap(P) { bonus++; SFX.impact(0.25 * P); vibrate(20); FX.shake(4); v.pulse(); crack(stage + (bonus % 2), P); },
       run(s, x0, hit, at, during, R, reveal, close, P, press) {
-        const x1 = clearOf(split, hit, x0), goal = s + D + (x1 - x0) * (Math.floor(s + D) % 2 ? -1 : 1), H = R + MASH, revive = hit === 0 && (c.revive === undefined ? c.want === undefined && Math.random() < 0.15 : c.revive);
-        const blow = H + 0.4, open = blow + (revive ? 1.25 : 0), run = open - R;      // 針は、扉が割れるその一撃でぴたりと止まる
+        const x1 = clearOf(split, hit, x0), H = R + MASH, revive = hit === 0 && (c.revive === undefined ? c.want === undefined && Math.random() < 0.15 : c.revive);
+        const blow = H + 0.4, open = blow + (revive ? 1.25 : 0), K = reduced.matches ? 0.9 : 2;      // open: 蓋と扉が割れる時刻、K: 叩かれて走る針の速さ
         v.say('叩け!'); v.pulse = () => motion(v.ask, [{ transform: 'scale(1.35)' }, { transform: 'none' }], 120);
         crack(1, P);
-        during(R, run, (u) => move(s + (goal - s) * easeOut(u, (3 * run) / (MASH + 0.4))));
+        // 針が見えるのは、蓋が閉じるまで。閉じたあとで止まる位置に置き、割れるまで見せない
+        during(R, SHUT + CLOSE, (u) => { if (u < 1) move(s + K * u * (SHUT + CLOSE)); else turn(x1); });
+        during(R + SHUT, CLOSE, (u) => { lid.style.opacity = reduced.matches ? u : 1; if (!reduced.matches) lid.style.transform = `rotate(${180 * (1 - u * u)}deg)`; });
+        at(R + SHUT + CLOSE, () => { SFX.impact(0.5); SFX.pin(0); FX.shake(6); vibrate(35); });
         during(R, 0.2, (u) => { meter.style.transform = `translateY(${(HUB - 236) * u}px) scale(${1 - 0.3 * u})`; });      // メーターが扉の錠前になる
         for (let i = 1; i < STAGES - 1; i++) at(R + (i / (STAGES - 1)) * MASH, () => crack(i + 1, P));      // 叩かなくても進む
         at(H, () => { SFX.silence(); v.say(''); });
@@ -1376,6 +1405,15 @@
         // 針の先。止まったここから、扉と画面が割れる
         const a = (0.5 + x1 / 2) * 6.28319, px = w / 2 + Math.cos(a) * 98 * 0.7, py = HUB + Math.sin(a) * 98 * 0.7;
         at(open, () => {
+          // 蓋と扉が同時に割れて飛び散る
+          const P0 = (r, k) => { const b = Math.PI * (1 + k / 6), q = v.at(w / 2 + Math.cos(b) * r * 0.7, HUB + Math.sin(b) * r * 0.7); return [q.x, q.y]; };
+          const D0 = (i, j) => { const q = v.at(DX + (DW * i) / 4, DY + (DH * j) / 4); return [q.x, q.y]; }, lids = [], doors = [], m = v.at(w / 2, HUB - 40);
+          for (let k = 0; k < 6; k++) lids.push([P0(0, k), P0(75, k), P0(75, k + 1)], [P0(75, k), P0(139, k), P0(139, k + 1), P0(75, k + 1)]);
+          for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) doors.push([D0(i, j), D0(i + 1, j), D0(i, j + 1)], [D0(i + 1, j), D0(i + 1, j + 1), D0(i, j + 1)]);
+          document.body.classList.add('fx-crack');
+          FX.fling(doors, m.x, m.y, '#1f4637', '#ffe08a', 430, 0.8); FX.fling(lids, m.x, m.y, '#7b8596', '#f4f8ff', 560, 0.8);
+          SFX.shatter();
+          lid.style.opacity = door.style.opacity = 0; cracks[0].ownerSVGElement.style.opacity = 0;
           for (const q of meter.querySelectorAll('.dr-q')) if (Number(q.dataset.i) !== hit) q.style.opacity = 0.18;
           v.board.classList.add(['good', 'bad', 'off'][hit]);
           glow.style.opacity = hit === 2 ? 0 : 1;
@@ -1388,10 +1426,10 @@
   };
 
   /* ---- 赤：段階クルーン。玉が皿を回って手前の穴に落ち、筒を通って次の皿へ出る ---- */
-  SHOWS.croon = (split) => {
+  SHOWS.croon = (split, c, slip) => {
     const FRONT = 0.25, HR = 60, HOLES = 8;      // FRONT: 玉が落ちる向き（手前）、HR: 穴の位置（皿の半径を100とする）、HOLES: 皿1枚の穴のおよその数
     const [pk, pr, pz] = split, pass = pk + pr, two = pr > 0 && pz > 0, w = 320, h = two ? 474 : 420;
-    const FALL = 0.7, O1 = two ? 1.7 : 2.5, DROP = 0.62, O2 = 2.3, V = reduced.matches ? 0.25 : 0.42, D = V * (FALL + O1);
+    const FALL = 0.7, O1 = two ? 1.1 : 2.5, DROP = 0.62, O2 = 2.6, V = reduced.matches ? 0.25 : 0.42, D = V * (FALL + O1);
     // 皿ごとの区画。[割合, 文字, 皿の色, 穴のふちの色]。片方の割合が 0 なら皿は1つ
     const K = [pk, '確変', '#8a2be2', '#f0d4ff'], REV = [pr, '逆払い', '#d3152f', '#ffc9ce'], ZERO = [pz, '×0', '#3a4463', '#c3cce0'];
     const dishes = two ? [{ y: 186, rx: 130, ry: 74, list: [[pass, '通過', '#0b7f9e', '#c9f6ff'], ZERO] }, { y: 376, rx: 122, ry: 68, list: [K, REV] }]
@@ -1452,16 +1490,19 @@
       },
       run(s, x0, hit, at, during, R, reveal, close, P) {
         const q1 = two ? (hit === 2 ? 1 : 0) : (hit ? 1 : 0), h1 = holeOf(first, q1, x0), LAND = FALL + O1, T1 = R + LAND;
-        // 皿の回り方は変えない。玉のほうが、止まる位置 x0 から一番近い穴へ転がる
-        const extra1 = 2 + rest(FRONT + V * O1 + h1.a - x0, ENTRY), step = (route.length - 1) / FALL;
+        // ずれの分だけ、皿の回る速さを最初から少し変える（g は 0→1。なめらかに変わり始め、あとは一定）。皿が止まったり戻ったりするときは、1周先の同じ位置にする
+        const RAMP = 0.25, g = (u) => (u < RAMP ? (u * u) / (2 * RAMP) : u - RAMP / 2) / (1 - RAMP / 2), more = 1 / (1 - RAMP / 2) / LAND;
+        const skew = V + slip * more < 0.08 ? slip + 1 : slip, spot = (t) => s + V * t + skew * g(t / LAND);
+        // 玉は、止まる位置 x0 から一番近い穴へ転がる。皿の奥の、いつも同じ所から回り始める
+        const extra1 = (two ? 1 : 2) + rest(FRONT - spot(FALL) + h1.a, ENTRY), step = (route.length - 1) / FALL;
         for (let i = 1; i < route.length - 1; i++) at(R + i / step, () => { SFX.pin(i); FX.shake(1.5); });
         at(R + FALL, () => { SFX.pin(0); SFX.impact(0.3); });
-        const ticks = (from, len, extra) => { for (let n = 1; n < extra * 3; n++) at(from + len * (1 - Math.pow(1 - n / (extra * 3), 1 / 2.4)), () => SFX.roll(n / (extra * 3))); };
+        const ticks = (from, len, extra, pow) => { for (let n = 1; n < extra * 3; n++) at(from + len * (1 - Math.pow(1 - n / (extra * 3), 1 / (pow || 2.4))), () => SFX.roll(n / (extra * 3))); };
         ticks(R + FALL, O1, extra1);
         /** 皿 d の上を回る玉。a は皿の向き、goal は落ちる穴の向き。最後は穴のほうへ寄っていく */
-        const orbit = (d, a, goal, extra, u) => put(on(d, a + goal + extra * Math.pow(1 - u, 2.4), 0.93 - (0.93 - HR / 100) * Math.pow(clamp01((u - 0.7) / 0.3), 2)));
+        const orbit = (d, a, goal, extra, u, pow) => put(on(d, a + goal + extra * Math.pow(1 - u, pow || 2.4), 0.93 - (0.93 - HR / 100) * Math.pow(clamp01((u - 0.7) / 0.3), 2)));
         during(R, LAND, (u) => {
-          const t = u * LAND, a = FRONT - (s + V * t);
+          const t = u * LAND, a = FRONT - spot(t);
           tilt(0, a);
           if (t < FALL) {
             const k = Math.min(route.length - 1.0001, t * step), i = Math.floor(k), f = k - i, A = route[i], B = route[i + 1], hop = i ? 9 : 0;
@@ -1470,8 +1511,8 @@
         });
         /* カメラ：玉がいる皿を大きく映し、玉と一緒に次の皿へ下りる */
         const Z = dishes.map((d) => Math.min(1.6, (v.roomW - 6) / (2 * (d.rx + 10) * v.k), v.wide ? 1.2 : 9));
-        at(R + 0.25, () => { v.el.classList.add('near'); v.lift(); v.say(two ? '「通過」の穴へ!' : '「確変」の穴へ!', 'aim'); });
-        during(R + 0.3, 0.75, (u) => { const e = smooth(u); v.look(mix(1, Z[0], e), mix(h / 2, first.y, e)); });
+        at(R + 0.15, () => { v.el.classList.add('near'); v.lift(); v.say(two ? '「通過」の穴へ!' : '「確変」の穴へ!', 'aim'); });
+        during(R + 0.15, 0.7, (u) => { const e = smooth(u); v.look(mix(1, Z[0], e), mix(h / 2, first.y, e)); });
         const push = (z, d, t) => during(t - 0.9, 0.9, (u) => v.look(z * (1 + 0.07 * u), d.y));
         const hearts = (t) => { at(t - 0.7, () => { SFX.silence(); SFX.heart(1); vibrate(40); }); at(t - 0.25, () => { SFX.heart(1.25); vibrate(60); }); };
         /** 玉が n 枚目の皿の穴に落ちる。落ちた穴だけを光らせ、ほかを暗くする。dir(u) は落ちている間の皿の向き */
@@ -1493,7 +1534,7 @@
           during(t + 0.2, 0.35, (u) => { glow.style.opacity = easeOut(u) * (hit === 2 ? 1 : 0.85); });
           close(t + 0.85, p[0], p[1]);
         };
-        const end1 = FRONT - (s + D), slow = (u) => end1 - V * 0.08 * easeOut(u);      // 玉が落ちるとき、皿も止まる
+        const end1 = FRONT - spot(LAND), slow = (u) => end1 - (V + skew * more) * 0.08 * easeOut(u);      // 玉が落ちるとき、皿も止まる
         hearts(T1); push(Z[0], first, T1);
         if (!two || hit === 2) {      // 皿が1つのとき、または1つ目の皿で×0に落ちたとき
           if (two) during(R, LAND, (u) => tilt(1, spin2 + W2 * u * LAND));
@@ -1514,8 +1555,8 @@
         at(T2, () => { SFX.pin(0); SFX.impact(0.25); });
         at(T2 + 0.35, () => v.say('「確変」の穴へ!', 'aim'));
         const extra2 = 2 + rest(turn(LAND + DROP) + h2.a, 0.75);
-        ticks(T2, O2, extra2);
-        during(T2, O2, (u) => orbit(d2, turn(LAND + DROP + u * O2), h2.a, extra2, u));
+        ticks(T2, O2, extra2, 2.9);
+        during(T2, O2, (u) => orbit(d2, turn(LAND + DROP + u * O2), h2.a, extra2, u, 2.9));
         hearts(T2 + O2); push(Z[1], d2, T2 + O2);
         const end2 = turn(ENDT);
         finale(T2 + O2, 1, hit, h2, (u) => end2 + W2 * 0.08 * easeOut(u));
@@ -1538,8 +1579,9 @@
         box.querySelectorAll('text').forEach((t) => { t.innerHTML = '確変<tspan visibility="hidden">?!</tspan>'; });
         v.part = q;
       });
-      at(0.62, () => { SFX.silence(); FX.clear(); e.v.el.classList.add('still'); });      // 約0.5秒、完全に止まる
+      at(0.62, () => { SFX.silence(); FX.pause(true); e.v.el.classList.add('still'); });      // 約0.5秒、完全に止まる
       at(1.12, () => {
+        FX.pause(false);
         const v = e.v, W = FX.W, H = FX.H, r = v.part.firstChild.lastElementChild.getBoundingClientRect(), x0 = r.left + r.width * 0.64, y0 = r.top, w = r.width * 0.36, h = r.height, polys = [];
         for (let i = 0; i < 3; i++) for (let j = 0; j < 4; j++) { const a = [x0 + (w * i) / 3, y0 + (h * j) / 4], b = [a[0] + w / 3, a[1]], d = [a[0], a[1] + h / 4]; polys.push([a, b, d], [b, [b[0], d[1]], d]); }
         FX.fling(polys, x0 + w / 2, y0 + h / 2, '#1f74ff', '#d8f0ff', 420, 0.9);
@@ -1619,7 +1661,8 @@
     /* ----「確変?!」：静止 → 青い巨大文字 → 緑・赤へ昇格 → 盤面 → タップ → 発表 ---- */
     branch(c, at, during, hold, more) {
       link = null;
-      const { show, split, plain } = L.showOf(c.before), sh = SHOWS[show](split, c), level = { door: 1, croon: 2 }[show] || 0;
+      FX.calm(true);      // 盤面が戻るまで、炎や稲妻を出さない（戻すのは、次の演出が盤面を見せるとき）
+      const { show, split, plain, slip } = L.showOf(c.before), sh = SHOWS[show](split, c, slip), go = sh.D + slip, level = { door: 1, croon: 2 }[show] || 0;
       const colors = ['blue', 'green', 'red'].slice(0, level + 1), P = 1 + Math.min(6, Math.log2(c.before.mult)) * 0.09;      // P: 倍率が高いほど強くする
       const heat = plain ? '' : split[0] >= 800 ? '激アツ' : split[0] >= 600 ? 'チャンス' : '';
       let v, s = L.randomSpot() * 2, auto = Infinity;
@@ -1664,8 +1707,8 @@
         if (save.settings.auto || c.want !== undefined) {
           let spot = L.randomSpot();
           if (c.want !== undefined) spot = (split.slice(0, c.want).reduce((a, b) => a + b, 0) + split[c.want] * (0.2 + 0.6 * spot)) / 1000;      // デバッグの場面再生だけ、見たい結果の中から選ぶ
-          const least = s + sh.V * (c.want === undefined ? 1.2 : 0.5) + sh.D, e = 2 * Math.floor(least / 2);
-          auto = (sh.pos === around ? Math.ceil(least - spot) + spot : [e + spot, e + 2 - spot, e + 2 + spot].find((n) => n >= least)) - sh.D;
+          const least = s + sh.V * (c.want === undefined ? 1.2 : 0.5) + go, e = 2 * Math.floor(least / 2);
+          auto = (sh.pos === around ? Math.ceil(least - spot) + spot : [e + spot, e + 2 - spot, e + 2 + spot].find((n) => n >= least)) - go;
         }
       });
       if (sh.press) more.press(INTRO + sh.press, () => sh.tap(P));
@@ -1674,11 +1717,12 @@
         sh.move(s = Math.min(to, auto), dt);
         return to >= auto;
       }, { label: sh.label, guard: 600, done() {
-        const x = sh.pos(s + sh.D), hit = c.decide(x), color = BRANCH_COLOR[hit];
+        const x = sh.pos(s + go), hit = c.decide(x), color = BRANCH_COLOR[hit];
         SFX.impact(0.45); vibrate(45);
         v.say('');
         sh.run(s, x, hit, at, during, INTRO, (o) => {
           v.say(['確変!', '逆払い', '×0'][hit], `r${hit}`);
+          v.el.classList.add('told'); v.stakes.querySelector(`.b-${L.BRANCHES[hit]}`).classList.add('won');
           FX.flash(color, Math.min(0.9, 0.5 * P), 0.35); FX.shake((hit ? 9 : 13) * P); SFX.impact(0.75 * P); vibrate(hit ? [90, 40, 60] : [70, 30, 70, 30, 160]);
           if (hit === 0) SFX.fanfare(1 + Math.round(P * 2)); else if (hit === 1) SFX.lose(P); else SFX.down();
           FX.ring(o.x, o.y, color, 320 * P, 0.6, 22);
@@ -1706,7 +1750,7 @@
         FX.burst({ x: o.x, y: o.y, n: 170, speed: 720, colors: PURPLE, life: 1.4, size: 17 });
         title = text.title(['確変', '突入'], 'c-kakuhen', [44, 34]);
       });
-      at(T + 0.65, () => { text.up(title); dim('#1b0038', 0, 0.25); });
+      at(T + 0.65, () => { text.up(title); dim('#1b0038', 0, 0.25); FX.calm(false); });
       flipWheel(during, T + 0.7, c.after, 0.065, c.index);
       at(T + 1.3, () => { renderHud(c.after); SFX.chain(c.after.chain + 2); text.info(multChange(c), [rateText(c.after), `残り${c.after.left}回`]); });
       return T + 2.2;
@@ -1863,7 +1907,7 @@
       const g = c.after, had = g.base * g.mult, p = Math.min(10, Math.log2(g.mult)), o = wheel.center(), len = 0.7 + p * 0.05, T = 1.0;
       let title;
       at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
-      at(0.45, () => { dim('#0a0f1c', 0.86, 0.3); SFX.heart(1); vibrate(50); });
+      at(0.45, () => { FX.calm(true); dim('#0a0f1c', 0.86, 0.3); SFX.heart(1); vibrate(50); });
       at(T, () => {
         freeze(false); wheel.unfocus(); SFX.down(); SFX.impact(0.5); FX.flash('#cfd8ea', 0.4, 0.4); FX.shake(5 + p);
         FX.ring(o.x, o.y, '#9fb0d4', 420, 0.8, 24);
@@ -1885,7 +1929,7 @@
       const g = c.after, p = Math.log2(g.mult), k = c.link, o = k ? k.o : wheel.center(), m = k ? k.m : FX.mesh(o.x, o.y, 8 + Math.round(p)), T = k ? 0 : 1.25;
       let title, off = () => {};
       if (!k) at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
-      if (!k) at(0.5, () => { dim('#3a0009', 0.86, 0.35); SFX.heart(1.1); vibrate(50); });
+      if (!k) at(0.5, () => { FX.calm(true); dim('#3a0009', 0.86, 0.35); SFX.heart(1.1); vibrate(50); });
       if (!k) at(0.85, () => { off = FX.cracks(m, '#ff1f3d', 0.4, 0.9 + p * 0.1); SFX.crack(); SFX.crack(); FX.shake(5 + p); });
       at(T, () => {
         freeze(false); wheel.unfocus(); SFX.lose(p); SFX.impact(0.6 + p * 0.07); FX.flash('#ff2a44', 0.35 + p * 0.06, 0.45); FX.shake(8 + p * 2.4);
@@ -2021,7 +2065,7 @@
       save = r.save;
       persist();
     }
-    if (!r.outcome) return enter();
+    if (!r.outcome) { FX.calm(false); return enter(); }
     $('live').textContent = `${r.outcome.cell === 'kakuhen' ? '確変' : itemName(r.outcome.cell)}${r.outcome.cell === 'zero' ? '' : ` 倍率${save.game.mult}倍`}`;
     await playAll(r.outcome, ask);
     if (save.game.finished) { showResult(); return; }
@@ -2131,9 +2175,10 @@
   }
   /** 遊び方：演出ごとの確変率を、今の分岐の設定から計算して並べる */
   function renderShows() {
-    const g = save.game, names = { panel: ['青', 'パネル'], door: ['緑', '連打突破'], croon: ['赤', '段階クルーン'], notice: ['虹', '確定告知'] };
+    const g = save.game, names = SHOW_NAME, way = save.settings.timing;
     $('helpShows').innerHTML = L.showTable(g.split).map((x) => `<li data-k="${x.k}"><b>${names[x.k][0]}</b><span>${names[x.k][1]}</span><span>確変 <i>${(x.split[0] / 10).toFixed(1)}%</i></span><small>出る割合 ${(x.w * 100).toFixed(1)}%</small></li>`).join('');
     $('helpPlain').hidden = save.settings.vary;
+    $('helpTiming').textContent = { none: 'タップしてから止まるまでに進む量は毎回ばらばらなので、どこでタップしても割合は変わりません。', weak: 'タップしてから止まるまでに進む量は、毎回少し変わります。狙うと少しだけ有利です。', strong: 'タップしてから止まるまでに進む量は毎回同じなので、タイミングを狙えます。' }[way] + '（設定の「タイミングの影響」で変えられます）';
   }
   function closeModals() {
     if (!modalOpen()) return;
@@ -2309,6 +2354,7 @@
 
   $('limitSeg').innerHTML = L.CONFIG.limits.map((n) => `<button type="button" data-v="${n}">${n}回</button>`).join('');
   $('limitSeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) change({ limit: Number(v) }); });
+  $('timingSeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) change({ timing: v }, '次のスピンから変わります'); });
   $('varySeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) change({ vary: v === '1' }); });
   $('kakuSeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) change({ kakuhen: v === '1' }); });
   $('base').addEventListener('change', () => {
@@ -2542,7 +2588,7 @@
       const c = Object.assign({ views: { chain: o.after } }, o);
       if (name === 'branch') {
         let to = 0;
-        const { split } = L.showTable(g.split).find((x) => x.k === o2.show), at = Object.assign({}, g, { pending: { show: o2.show, split } });
+        const { split } = L.showTable(g.split).find((x) => x.k === o2.show), at = Object.assign({}, g, { pending: { show: o2.show, split, slip: L.drawSlip(o2.show, save.settings.timing) } });
         await play(name, { before: at, after: g, index, want: o2.want, revive: !!o2.revive, views: {}, decide(x) { to = L.branchAt(split, x); return to; } });
         await playAll(L.applyCell(g, index, to), true);
       } else await play(name, c);

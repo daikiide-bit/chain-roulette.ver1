@@ -164,7 +164,7 @@ dl > div { min-width: 0; }
 #flash { z-index: 25; pointer-events: none; opacity: 0; }
 #fxText { z-index: 30; pointer-events: none; overflow: hidden; }
 #skip { z-index: 40; width: 100%; height: 100%; cursor: pointer; }
-#skip span { position: absolute; right: 0; left: 0; bottom: max(8px, env(safe-area-inset-bottom)); font-size: 12px; color: rgba(255, 255, 255, .75); text-shadow: 0 1px 3px #000; }
+#skip span { position: absolute; right: 0; left: 0; bottom: max(6px, env(safe-area-inset-bottom)); width: max-content; margin: 0 auto; padding: 2px 14px; border-radius: 10px; background: rgba(4, 2, 12, .62); font-size: 12px; color: rgba(255, 255, 255, .75); text-shadow: 0 1px 3px #000; }
 #skip:focus-visible { outline: none; }
 .frozen * { animation-play-state: paused !important; }
 .frozen .wheel .lit { animation-play-state: running !important; }
@@ -227,6 +227,10 @@ dl > div { min-width: 0; }
 .sv-ask.more { color: #fff3a8; }
 .sv-ask.r0 { color: #e3b8ff; } .sv-ask.r1 { color: #ff6b74; } .sv-ask.r2 { color: #dbe3f3; }
 .sv-stakes { display: flex; gap: 6px; }
+.sv.near:not(.wide) .sv-stakes { opacity: 0; transition: opacity .2s; }
+.sv.near.told:not(.wide) .sv-stakes { opacity: 1; transition: none; justify-content: center; }
+.sv.near.told:not(.wide) .sv-stakes span:not(.won) { display: none; }
+.sv.near.told:not(.wide) .sv-stakes .won { flex: 0 1 210px; }
 .sv-stakes span { flex: 1 1 0; min-width: 0; height: 46px; padding: 4px 6px; border-radius: 8px; text-align: center; white-space: pre; overflow: hidden; color: #fff; font-size: 14px; line-height: 19px; text-shadow: 0 1px 2px rgba(0, 0, 0, .7); }
 @keyframes ask { 50% { transform: scale(1.06); } }
 #skip.stop span { visibility: hidden; }
@@ -246,6 +250,7 @@ dl > div { min-width: 0; }
 .dr-glow { left: -10px; top: -30px; width: 340px; height: 340px; border-radius: 50%; background: radial-gradient(circle, #fff 4%, #d38bff 22%, rgba(150, 50, 255, .75) 42%, transparent 70%); opacity: 0; transition: opacity .2s; will-change: transform; }
 .dr-meter { left: 20px; top: 96px; width: 280px; height: 156px; transform-origin: 50% 90%; will-change: transform; }
 .dr-meter svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.dr-meter .dr-lid { opacity: 0; transform-origin: 140px 140px; will-change: transform; }
 .dr-meter i { position: absolute; left: 136px; top: 16px; width: 8px; height: 124px; border-radius: 4px 4px 2px 2px; background: #ffe95c; border: 2px solid #2b1700; transform-origin: 50% 100%; will-change: transform; }
 .sv-board text { font-family: var(--font); font-weight: 900; text-anchor: middle; paint-order: stroke; stroke-linejoin: round; }
 .bad .dr-glow { opacity: .9 !important; background: radial-gradient(circle, #ff6a78 10%, rgba(255, 20, 50, .8) 40%, transparent 70%); } .off .dr, .off .dr-crack { opacity: .3; }
@@ -309,6 +314,7 @@ input[type=number] { width: 140px; height: 44px; padding: 0 12px; font-size: 18p
 .seg { display: flex; border: 1px solid #4a5c95; border-radius: 8px; overflow: hidden; }
 .seg { background: #070c1d; }
 .seg button { flex: 1 1 0; min-width: 58px; height: 42px; padding: 0 10px; font-weight: 700; }
+#timingSeg { flex: none; } #timingSeg button { min-width: 42px; padding: 0 8px; }
 #varySeg { flex: none; } #varySeg button { min-width: 94px; padding: 0 6px; font-size: 13px; white-space: nowrap; }
 .seg button + button { border-left: 1px solid #4a5c95; }
 .seg button[aria-pressed=true] { color: #241400; }
@@ -521,3 +527,7 @@ select.field { text-align: left; }
 .result-card .note { min-height: 20px; margin: 4px 0 12px; }
 .result-card .plain { margin-top: 14px; }
 .result[inert] { visibility: hidden; }
+.sh { display: inline-flex; gap: 3px; margin-left: 4px; vertical-align: 1px; }
+.sh b { min-width: 20px; padding: 0 3px; border-radius: 4px; font-size: 12px; line-height: 20px; text-align: center; color: #fff; background: #2468dc; text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
+.sh [data-k=door] { background: #0f8048; } .sh [data-k=croon] { background: #d8182f; }
+.sh [data-k=notice] { background: linear-gradient(90deg, #d93565, #b98408 35%, #1a8f51 60%, #2a7fc4 80%, #a63bb0); }
