@@ -687,6 +687,15 @@
   /* ================================================================
    * 画面表示
    * ================================================================ */
+  const minus = (n) => (n < 0 ? '−' : '') + fmt(n);
+  /** 報酬込みの合計 */
+  const totalOf = (f) => f.delta + (f.reward || 0);
+  /** 今の期待値：SPIN を押せるときだけ見せる。回転中と演出中は隠し、先に結果がわからないようにする */
+  function renderHope() {
+    const g = save.game, on = view === 'chain' && phase === 'idle' && !g.finished && !g.pending;
+    $('hope').hidden = !on;
+    if (on) setNum('hope', `今の期待値 ${signed(points(L.outlook(g), g.base))}点`);
+  }
   let shownMult = 1;
   function renderHud(g) {
     const lost = !!g.finished && g.finished.result === 'zero';
@@ -701,8 +710,14 @@
     $('mult').parentNode.classList.toggle('long', g.mult >= 1000);
     fit($('mult').parentNode);
     $('chain').textContent = `${g.chain}回`;
-    if (!lost && g.mult > before) countNum('points', g.base * before, g.base * g.mult);
-    else setNum('points', lost ? '0' : signed(g.base * g.mult));
+    // 獲得予定：ルーレット前の報酬があるときは、報酬込みの合計と、その内訳
+    const W = g.reward || 0, had = g.base * W, f = W ? g.finished : null;
+    if (f) setNum('points', signed(totalOf(f)));
+    else if (!lost && g.mult > before) countNum('points', had + g.base * before, had + g.base * g.mult);
+    else setNum('points', lost ? '0' : signed(had + g.base * g.mult));
+    $('app').classList.toggle('has-reward', W > 0);
+    $('pointsOf').hidden = !W;
+    if (W) setNum('pointsOf', f ? `報酬${minus(f.reward)}${f.delta < 0 ? '−' : '＋'}ルーレット${fmt(f.delta)}` : `報酬${fmt(had)}＋ルーレット${fmt(g.base * g.mult)}`);
     $('rate').textContent = pct(L.continueRate(g));
     const pips = $('pips');
     if (pips.childElementCount !== g.limit) pips.innerHTML = '<i></i>'.repeat(g.limit);
@@ -730,9 +745,14 @@
     setNum('total', signed(save.records.total));
     $('spin').disabled = phase !== 'idle';
     $('spinLabel').textContent = phase === 'spinning' ? '回転中' : rate ? 'レートを決める' : phase === 'idle' && g.chain > 0 && !g.finished ? 'もう一回!' : 'SPIN';
+    renderHope();
     $('lockNote').hidden = !locked;
     $('gameSettings').disabled = locked;
     if (document.activeElement !== $('base')) $('base').value = s.base;
+    if (document.activeElement !== $('reward')) $('reward').value = s.reward;
+    for (const b of $('holdSeg').children) b.setAttribute('aria-pressed', b.dataset.v === s.hold);
+    $('holdNote').textContent = s.hold === 'bet' ? '負けると報酬も失う' : '負けても失わない';
+    slideTo($('holdSeg'));
     for (const b of $('limitSeg').children) b.setAttribute('aria-pressed', Number(b.dataset.v) === s.limit);
     for (const b of $('kakuSeg').children) b.setAttribute('aria-pressed', (b.dataset.v === '1') === s.kakuhen);
     for (const b of $('varySeg').children) b.setAttribute('aria-pressed', (b.dataset.v === '1') === s.vary);
@@ -887,6 +907,7 @@
   const CURVE = 2.4;      // 平均の範囲は上に長いので、低い側を細かく動かせるようにする
   const toAvg = (pos, r) => r.min + (r.max - r.min) * Math.pow(pos / 1000, CURVE);
   const toPos = (avg, r) => Math.round(1000 * Math.pow(clamp01((avg - r.min) / (r.max - r.min)), 1 / CURVE));
+  const minus2 = (v) => (v < 0 ? '−' : '') + (Math.round(Math.abs(v) * 100) / 100).toLocaleString('ja-JP');
   const points = (ratio, base) => { const v = ratio * base, k = base < 100 ? 10 : 1; return Math.round(v * k) / k + 0; };
 
   function renderTune(s) {
@@ -904,10 +925,25 @@
     $('tuneReset').disabled = s.avg === null && s.spread === 50 && !s.items && !Object.keys(s.pins).length
       && ['reverse', 'zero'].every((k) => s.split[k] === L.CONFIG.defaults.split[k]);
     $('stPlus').textContent = pct(a.plus);
-    $('stSd').textContent = `±${fmt(points(a.sd, s.base))}`;
+    setNum('stSd', `±${fmt(points(a.sd, s.base))}`);
     $('stKaku').textContent = pct(a.kakuhen);
     $('stComp').textContent = pct(a.complete);
+    renderWithReward(s, a);
     renderChainItems(s, a);
+  }
+  /** 報酬込みの期待値。内訳の足し算が合うように、失う分は丸めたあとの差で出す */
+  function renderWithReward(s, a) {
+    const r = L.rewardStats(s), at = (x) => points(x, s.base), had = s.reward * s.base, avg = at(r.avg), only = at(a.avg), loss = at(had / s.base + a.avg) - avg;
+    setNum('wrAvg', `${signed(avg)}点`);
+    $('wrTimes').textContent = `基準の${minus2(r.avg)}倍`;
+    $('wrParts').hidden = $('wrVs').hidden = !s.reward;
+    $('wrParts').innerHTML = `<span>報酬 ${signed(had)}</span><span>ルーレットの平均 ${signed(only)}</span>${s.hold === 'bet' ? `<span>報酬を失うことで下がる量 −${fmt(loss)}</span>` : ''}`;
+    setNum('wrSd', `±${fmt(at(r.sd))}`);
+    $('wrBelow').textContent = `${(r.below * 100).toFixed(2)}%`;
+    for (const [id, how] of [['wrKeep', 'keep'], ['wrBet', 'bet']]) {
+      setNum(id, signed(at(L.rewardStats(s, how).avg)));
+      $(id).parentNode.classList.toggle('on', how === s.hold);
+    }
   }
 
   const itemClass = (k) => (/^x/.test(k) ? 'x' : k);
@@ -946,6 +982,9 @@
 
   const SHOW_NAME = { panel: ['青', 'パネル'], door: ['緑', '連打突破'], croon: ['赤', '段階クルーン'], notice: ['虹', '確定告知'] };
   const RESULT_NAME = { stop: 'STOP', reverse: '逆払い', zero: '×0 帳消し', complete: 'COMPLETE' };
+  /** 終わり方の名前。報酬も失ったときは、それがわかる文にする */
+  const endName = (r, W, hold) => (W && hold === 'bet' && LOST_TOO[r]) || RESULT_NAME[r];
+  const LOST_TOO = { zero: '×0 報酬ごと帳消し', reverse: '報酬ごと逆払い' };
   const badges = (k, s) => (k ? '<span class="badge k">確変</span>' : '') + (s ? '<span class="badge s">超確変</span>' : '');
 
   function renderRecords() {
@@ -954,29 +993,37 @@
     $('recBest').textContent = `${R.best}回`;
     setNum('recGames', `${fmt(R.games)}回`);
     setNum('recAvg', R.games ? signed(Math.round(R.sum / R.games)) : '—');
+    setNum('recAll', R.all[0] ? signed(Math.round(R.all[1] / R.all[0])) : '—');
     $('recPlus').textContent = R.games ? pct(R.plus / R.games) : '—';
     $('recShows').innerHTML = Object.entries(R.shows).map(([k, [n, hit]]) => `<li data-k="${k}"><b>${SHOW_NAME[k][0]}</b><span>${SHOW_NAME[k][1]}</span><span>確変 <i>${n ? pct(hit / n) : '—'}</i></span><small>${fmt(n)}回出て、${fmt(hit)}回確変</small></li>`).join('');
-    $('recTheory').textContent = `今の設定での計算値は、平均${signed(points(a.avg, s.base))}点・プラス率${pct(a.plus)}です。`;
+    $('recTheory').textContent = `今の設定での計算値は、${s.reward ? `報酬込みの平均${signed(points(L.rewardStats(s).avg, s.base))}点・ルーレットだけの` : ''}平均${signed(points(a.avg, s.base))}点・プラス率${pct(a.plus)}です。`;
   }
 
   function renderHistory() {
-    $('historyList').innerHTML = save.history.map((h) => `<li class="${h.result}"><span class="r">${RESULT_NAME[h.result]}${badges(h.kakuhen, h.super)}${h.shows && h.shows.length ? `<span class="sh" role="img" aria-label="確変?!の演出 ${h.shows.map((k) => SHOW_NAME[k][1]).join('、')}">${h.shows.map((k) => `<b data-k="${k}">${SHOW_NAME[k][0]}</b>`).join('')}</span>` : ''}</span>`
-      + `<span class="d">${signed(h.delta)}</span><span class="m">${h.via === true ? '確変?!から　' : ''}${Number(h.chain)}連チャン　×${fmt(h.mult)}</span></li>`).join('')
+    $('historyList').innerHTML = save.history.map((h) => `<li class="${h.result}${h.result !== 'stop' && h.stake && totalOf(h) > 0 ? ' kept' : ''}"><span class="r">${endName(h.result, h.stake, h.hold)}${badges(h.kakuhen, h.super)}${h.shows && h.shows.length ? `<span class="sh" role="img" aria-label="確変?!の演出 ${h.shows.map((k) => SHOW_NAME[k][1]).join('、')}">${h.shows.map((k) => `<b data-k="${k}">${SHOW_NAME[k][0]}</b>`).join('')}</span>` : ''}</span>`
+      + `<span class="d">${signed(totalOf(h))}${h.stake ? `<small>ルーレット ${signed(h.delta)}</small>` : ''}</span><span class="m">${h.via === true ? '確変?!から　' : ''}${Number(h.chain)}連チャン　×${fmt(h.mult)}</span></li>`).join('')
       || '<li class="empty">まだ履歴がありません。1ゲーム終わるとここに残ります。</li>';
   }
 
   function showResult() {
-    const g = save.game, f = g.finished;
+    const g = save.game, f = g.finished, W = g.reward || 0, all = totalOf(f), lost = W > 0 && g.hold === 'bet' && !!LOST_TOO[f.result], kept = W > 0 && !lost && !!LOST_TOO[f.result];
     phase = 'result';
     $('result').dataset.r = f.result;
-    $('resTitle').textContent = f.result === 'complete' ? `COMPLETE　${g.limit}連チャン達成` : f.result === 'stop' ? '獲得ポイント' : (f.via ? '確変?! → ' : '') + (f.result === 'zero' ? '×0　帳消し' : '逆払い');
+    $('resTitle').textContent = f.result === 'complete' ? `COMPLETE　${g.limit}連チャン達成` : f.result === 'stop' ? '獲得ポイント' : (f.via ? '確変?! → ' : '') + (lost ? LOST_TOO[f.result].replace(' ', '　') : f.result === 'zero' ? (kept ? '×0　ルーレット分 帳消し' : '×0　帳消し') : kept && all > 0 ? '逆払い　報酬は残った!' : '逆払い');
+    $('result').toggleAttribute('data-kept', kept && all > 0);
+    $('result').classList.toggle('has-reward', W > 0);
+    $('resSplit').hidden = !W;
+    $('resTotalName').textContent = W ? '合計ポイント' : '合計';
+    $('resRewardName').textContent = lost ? (f.result === 'zero' ? `報酬（${fmt(g.base * W)}を失った）` : '報酬（失った）') : 'ルーレット前の報酬';
     $('resMult').textContent = f.result === 'zero' ? '×0' : `×${fmt(g.mult)}`;
     $('resChain').textContent = `${g.chain}回`;
     $('resBadges').innerHTML = (f.newBest ? '<span class="badge n">最高連チャン更新</span>' : '') + badges(g.hadKakuhen, g.hadSuper);
     $('result').hidden = false;
-    setNum('resDelta', signed(f.delta));      // 幅を測るため、表示してから入れる
-    countNum('resTotal', save.records.total - f.delta, save.records.total);
-    $('live').textContent = `${RESULT_NAME[f.result]} ${signed(f.delta)}ポイント`;
+    fit($('resTitle'));
+    if (W) { setNum('resReward', signed(f.reward)); setNum('resRoulette', signed(f.delta)); setNum('resSum', signed(all)); }
+    setNum('resDelta', signed(all));      // 幅を測るため、表示してから入れる
+    countNum('resTotal', save.records.total - all, save.records.total);
+    $('live').textContent = `${endName(f.result, W, g.hold)} ${W ? `合計 ${signed(all)}ポイント。報酬 ${signed(f.reward)}、ルーレット ${signed(f.delta)}` : `${signed(f.delta)}ポイント`}`;
     readyAt = performance.now() + 350;    // スキップの連打で誤って次へ進まないように
     renderAll();
     updateInert();
@@ -1163,11 +1210,12 @@
   }
   const multChange = (c) => `×${fmt(c.before.mult)} → ×${fmt(c.after.mult)}`;
   const rateText = (g) => `継続率${pct(L.continueRate(g))}`;
-  function countUp(during, from, len, el, line, target) {
+  /** 0（報酬があるときは報酬の額 start）から target まで数える */
+  function countUp(during, from, len, el, line, target, start) {
     let lastTick = -1;
     during(from, len, (u) => {
       const e = 1 - Math.pow(1 - u, 3), k = Math.floor(u * 18);
-      setLine(el(), line, (target < 0 ? '−' : '+') + fmt(Math.round(Math.abs(target) * e)));
+      setLine(el(), line, (target < 0 ? '−' : '+') + fmt(Math.round((start || 0) + (target - (start || 0)) * e)));
       if (k !== lastTick) { lastTick = k; SFX.count(u); }
     });
   }
@@ -1218,7 +1266,7 @@
     const { w: bw, h: bh, html } = sh;
     const el = document.createElement('div');
     el.className = 'sv';
-    const had = g.base * g.mult, worth = [`×${fmt(g.mult)}→×${fmt(g.mult * 2)}`, `−${fmt(had)}`, '獲得予定が消滅'];
+    const worth = [`×${fmt(g.mult)}→×${fmt(g.mult * 2)}`, ...(g.reward ? ['reverse', 'zero'].map((r) => `合計${signed(L.totalIf(g, r))}`) : [`−${fmt(g.base * g.mult)}`, '獲得予定が消滅'])];
     el.innerHTML = `<div class="sv-title">${colors.map((c, i) => titleSvg('確変?!', c, `svT${i}`)).join('')}<b class="sv-heat"></b></div>`
       + (html ? `<div class="sv-board">${html}</div><b class="sv-ask"></b><div class="sv-stakes">${split.map((p, i) => (p > 0 ? `<span class="b-${L.BRANCHES[i]}">${BRANCH_TEXT[i]}\n${worth[i]}</span>` : '')).join('')}</div>` : '');
     layer.append(el);
@@ -1864,12 +1912,12 @@
         FX.rays(mx, my, ['#fff3cf', '#f3c04b', '#ffffff'], 3.6, 0.3);
         FX.ring(mx, my, '#fff', 800, 1, 50); FX.ring(mx, my, '#f3c04b', 560, 1.2, 24);
         FX.burst({ x: mx, y: my, n: 330, speed: 980, colors: [...PLAT, ...GOLD], life: 2, size: 19, g: 160 });
-        title = text.title(['COMPLETE', `×${fmt(g.mult)}`, '+0'], 'c-kiwami', [17.5, fitSize(`×${fmt(g.mult)}`, 34), moneySize(g.finished.delta)]);
+        title = text.title(['COMPLETE', `×${fmt(g.mult)}`, '+0'], 'c-kiwami', [17.5, fitSize(`×${fmt(g.mult)}`, 34), moneySize(totalOf(g.finished))]);
         title.children[2].className = 't-line c-gold';
         title.children[2].style.visibility = 'hidden';
       });
       at(2.1, () => { title.children[2].style.visibility = ''; });
-      countUp(during, 2.1, 1.3, () => title, 2, g.finished.delta);
+      countUp(during, 2.1, 1.3, () => title, 2, totalOf(g.finished), g.finished.reward);
       for (let i = 0; i < 6; i++) at(1.9 + i * 0.42, () => {
         const x = rnd(0.12, 0.88) * FX.W, y = rnd(0.1, 0.5) * FX.H;
         FX.burst({ x, y, n: 70, speed: 430, colors: [pick(RAINBOW), '#fff', '#ffe08a'], life: 1.3, size: 14 });
@@ -1892,9 +1940,9 @@
         if (p >= 2) FX.rays(o.x, o.y, p >= 5 ? GOLD : GREEN, 1.4 + p * 0.1, 0.14 + p * 0.02);
         if (p >= 3) FX.shake(p * 2);
         vibrate(p >= 3 ? [60, 40, 60, 40, 120] : 60);
-        title = text.title(['STOP', '+0'], 'c-green', [16 + p, moneySize(g.finished.delta)]);
+        title = text.title(['STOP', '+0'], 'c-green', [16 + p, moneySize(totalOf(g.finished))]);
       });
-      countUp(during, T + 0.15, len, () => title, 1, g.finished.delta);
+      countUp(during, T + 0.15, len, () => title, 1, totalOf(g.finished), g.finished.reward);
       for (let i = 0; i < p - 2; i++) at(T + 0.35 + i * 0.24, () => {
         FX.burst({ x: rnd(0.1, 0.9) * FX.W, y: rnd(0.12, 0.45) * FX.H, n: 55, speed: 400, colors: [pick(RAINBOW), '#fff'], life: 1.1, size: 13 }); SFX.impact(0.25);
       });
@@ -1904,19 +1952,19 @@
     /* ---- 逆払い ---- */
     /* ---- ×0：積み上げた獲得予定が崩れて0になる ---- */
     zero(c, at, during) {
-      const g = c.after, had = g.base * g.mult, p = Math.min(10, Math.log2(g.mult)), o = wheel.center(), len = 0.7 + p * 0.05, T = 1.0;
+      const g = c.after, W = g.reward || 0, had = g.base * (W + g.mult), left = totalOf(g.finished), words = !W ? ['帳消し'] : [g.hold === 'bet' ? '報酬ごと' : 'ルーレット分', '帳消し'], p = Math.min(10, Math.log2(g.mult)), o = wheel.center(), len = 0.7 + p * 0.05, T = 1.0;
       let title;
       at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
       at(0.45, () => { FX.calm(true); dim('#0a0f1c', 0.86, 0.3); SFX.heart(1); vibrate(50); });
       at(T, () => {
         freeze(false); wheel.unfocus(); SFX.down(); SFX.impact(0.5); FX.flash('#cfd8ea', 0.4, 0.4); FX.shake(5 + p);
         FX.ring(o.x, o.y, '#9fb0d4', 420, 0.8, 24);
-        title = text.title(['帳消し', signed(had)], 'c-gray', [22, moneySize(had)]);
+        title = text.title([...words, signed(had)], 'c-gray', W ? [14, 20, moneySize(had)] : [22, moneySize(had)]);
       });
       let k = -1;
       during(T + 0.35, len, (u) => {
         const n = Math.floor(u * 12);
-        setLine(title, 1, u >= 1 ? '0' : signed(Math.round(had * Math.pow(1 - u, 2))));
+        setLine(title, words.length, signed(u >= 1 ? left : Math.round(left + (had - left) * Math.pow(1 - u, 2))));
         if (n !== k) { k = n; SFX.count(1 - u); }
       });
       at(T + 0.35 + len, () => {
@@ -1926,7 +1974,7 @@
       return T + 0.35 + len + 0.95;
     },
     reverse(c, at, during) {
-      const g = c.after, p = Math.log2(g.mult), k = c.link, o = k ? k.o : wheel.center(), m = k ? k.m : FX.mesh(o.x, o.y, 8 + Math.round(p)), T = k ? 0 : 1.25;
+      const g = c.after, W = g.reward || 0, lost = W > 0 && g.hold === 'bet', all = totalOf(g.finished), paid = lost ? all : g.finished.delta, p = Math.log2(g.mult), k = c.link, o = k ? k.o : wheel.center(), m = k ? k.m : FX.mesh(o.x, o.y, 8 + Math.round(p)), T = k ? 0 : 1.25;
       let title, off = () => {};
       if (!k) at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
       if (!k) at(0.5, () => { FX.calm(true); dim('#3a0009', 0.86, 0.35); SFX.heart(1.1); vibrate(50); });
@@ -1936,10 +1984,23 @@
         vibrate(p >= 3 ? [200, 60, 200, 60, 300] : [160, 50, 120]);
         FX.burst({ x: o.x, y: o.y, n: 50 + p * 34, speed: 460 + p * 70, colors: RED, life: 1.3, size: 14 + p, g: 420 });
         if (k) { dim('#4a000c', 0.8, 0); breakLink(k, '#ff6a7c', 420 + p * 40); } else if (p >= 2) { off(); SFX.shatter(); dim('#4a000c', 0.8, 0); FX.fling(m.polys, o.x, o.y, '#22030a', '#ff6a7c', 380 + p * 40, 1.2); }
-        title = text.title(['逆払い', signed(g.finished.delta)], 'c-red', [22 + p, moneySize(g.finished.delta)]);
+        title = lost ? text.title(['報酬ごと', '逆払い', signed(paid)], 'c-red', [14, 20 + p * 0.6, moneySize(paid)]) : text.title(['逆払い', signed(paid)], 'c-red', [22 + p, moneySize(paid)]);
       });
       for (let i = 0; i < p - 3; i++) at(T + 0.35 + i * 0.3, () => { FX.shake(8 + p); SFX.impact(0.5); FX.burst({ x: rnd(0.1, 0.9) * FX.W, y: rnd(0.2, 0.8) * FX.H, n: 50, speed: 380, colors: RED, life: 0.9, size: 15 }); });
-      return T + 1.2 + p * 0.09;
+      const end = T + 1.2 + p * 0.09;
+      if (!W || lost) return end;
+      // 報酬を守っているとき：ルーレットのマイナスを見せたあと、報酬と合わせた合計を出す
+      at(end, () => {
+        title.remove();
+        title = text.title(['合計', signed(all), ...(all > 0 ? ['報酬は残った!'] : [])], all > 0 ? 'c-gold' : all < 0 ? 'c-red' : 'c-gray', [13, moneySize(all), 12]);
+        if (all > 0) title.children[2].style.visibility = 'hidden';
+        SFX.count(1); SFX.impact(0.3);
+      });
+      if (all > 0) at(end + 0.6, () => {
+        title.children[2].style.visibility = ''; dim('#2a1d00', 0.8, 0.3); SFX.win(1); vibrate(60);
+        FX.burst({ x: o.x, y: o.y, n: 70, speed: 430, colors: GOLD, life: 1.1, size: 14 });
+      });
+      return end + (all > 0 ? 1.7 : 1.1);
     },
   };
 
@@ -2076,7 +2137,7 @@
     callAgain();
   }
   /** 演出が始まる前に、合計などで結果が先に見えないよう SPIN だけ更新する */
-  function renderChrome0() { $('spin').disabled = true; $('spinLabel').textContent = 'SPIN'; }
+  function renderChrome0() { $('spin').disabled = true; $('hope').hidden = true; $('spinLabel').textContent = 'SPIN'; }
 
   function callAgain() {
     text.callout('もう一回!', save.game.mode === 'super' ? 'c-super' : save.game.mode === 'kakuhen' ? 'c-kakuhen' : 'c-gold');
@@ -2168,7 +2229,7 @@
     m.hidden = false;
     if (APP) history.pushState({ modal: 1 }, '');      // アプリとして開いているときは「戻る」で閉じられるようにする
     if (m === $('historyModal')) { renderRateHistory(); renderRecords(); renderHistory(); disarmReset(); }
-    if (m === $('helpModal')) { $('helpSpins').textContent = L.CONFIG.kakuhenSpins; $('helpSplit').textContent = pct(save.game.split[0] / 1000); $('helpLimit').textContent = save.game.limit; renderShows(); }
+    if (m === $('helpModal')) { $('helpSpins').textContent = L.CONFIG.kakuhenSpins; $('helpSplit').textContent = pct(save.game.split[0] / 1000); $('helpLimit').textContent = save.game.limit; $('helpReward').textContent = save.settings.reward ? `${save.settings.reward}倍・「${save.settings.hold === 'bet' ? '賭ける' : '守る'}」` : '0倍（ルーレットだけ）'; renderShows(); }
     m.firstElementChild.scrollTop = 0;
     updateInert();
     m.querySelector('.close').focus({ preventScroll: true });
@@ -2362,6 +2423,14 @@
     if (v !== null) change({ base: v });
     $('base').value = save.settings.base;
   });
+  // 打っている間も、期待値の表示はすぐ更新する
+  $('reward').addEventListener('input', () => { if ($('reward').value !== '') draft({ reward: Number($('reward').value) }); });
+  $('reward').addEventListener('change', () => {
+    change($('reward').value === '' ? {} : { reward: Number($('reward').value) });
+    $('reward').value = save.settings.reward;
+  });
+  $('reward').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('reward').blur(); });
+  $('holdSeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) change({ hold: v }); });
   $('base').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('base').blur(); });
   const draft = (patch) => renderTune(L.changeSettings(save, patch).settings);
   const sliderAvg = () => toAvg(Number($('avgRange').value), L.avgRange(save.settings));
@@ -2449,7 +2518,7 @@
     const m = x.measureText('8'), dy = (m.actualBoundingBoxAscent - m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) / 200;
     if (Math.abs(dy) < 0.3) document.documentElement.style.setProperty('--num-dy', dy.toFixed(3));
   } catch (e) { /* 測れない端末ではそのまま */ }
-  window.addEventListener('resize', () => { FX.resize(); if (stage) stage.again(); for (const id of ['total', 'points', 'resDelta', 'resTotal', 'rateLo', 'rateMean', 'rateHi', 'rrValue']) fit($(id));
+  window.addEventListener('resize', () => { FX.resize(); if (stage) stage.again(); for (const id of ['total', 'points', 'pointsOf', 'hope', 'resTitle', 'resReward', 'resRoulette', 'resSum', 'resDelta', 'resTotal', 'rateLo', 'rateMean', 'rateHi', 'rrValue']) fit($(id));
     fit($('rateNow').parentNode); wake(); });
   document.addEventListener('dblclick', (e) => e.preventDefault());
 

@@ -41,6 +41,7 @@
       <div class="wide"><dt>獲得予定</dt><dd id="points">+100</dd></div>
       <div><dt>継続率</dt><dd id="rate">50%</dd></div>
     </dl>
+    <p id="pointsOf" class="points-of" hidden></p>
   </section>
 
   <section class="hud rate-only" aria-label="レート決定ルーレットの状態">
@@ -69,7 +70,7 @@
   </section>
 
   <footer class="controls">
-    <button type="button" id="spin" class="spin"><span id="spinLabel">SPIN</span></button>
+    <button type="button" id="spin" class="spin"><span id="spinLabel">SPIN</span><small id="hope" hidden></small></button>
   </footer>
 </div>
 
@@ -87,10 +88,15 @@
   <div class="result-card">
     <p id="resTitle" class="res-title"></p>
     <p id="resDelta" class="res-delta"><span></span></p>
+    <dl id="resSplit" class="res-split" hidden>
+      <div><dt id="resRewardName">ルーレット前の報酬</dt><dd id="resReward"></dd></div>
+      <div><dt>ルーレット</dt><dd id="resRoulette"></dd></div>
+      <div class="sum"><dt>合計</dt><dd id="resSum"></dd></div>
+    </dl>
     <dl class="res-list">
       <div><dt>最終倍率</dt><dd id="resMult"></dd></div>
       <div><dt>連チャン</dt><dd id="resChain"></dd></div>
-      <div><dt>合計</dt><dd id="resTotal"></dd></div>
+      <div><dt id="resTotalName">合計</dt><dd id="resTotal"></dd></div>
     </dl>
     <p id="resBadges" class="badges"></p>
     <button type="button" id="again" class="spin again">もう一度遊ぶ</button>
@@ -132,8 +138,9 @@
     </div>
     <dl class="actual">
       <div><dt>ゲーム数</dt><dd id="recGames"></dd></div>
-      <div><dt>1ゲーム平均</dt><dd id="recAvg"></dd></div>
-      <div><dt>プラス率</dt><dd id="recPlus"></dd></div>
+      <div><dt>プラス率（ルーレット）</dt><dd id="recPlus"></dd></div>
+      <div><dt>1ゲーム平均<small>報酬込み</small></dt><dd id="recAll"></dd></div>
+      <div><dt>1ゲーム平均<small>ルーレットだけ</small></dt><dd id="recAvg"></dd></div>
     </dl>
     <p id="recTheory" class="note"></p>
     <h3>「確変?!」の演出</h3>
@@ -166,6 +173,19 @@
     <p>連打突破は、1打目のあと針に鉄の蓋がかぶさり、最後の一撃で割れて結果が見えます。結果は1打目で決まり、連打の回数では変わりません。段階クルーンは、玉が落ちるときに▲の前へ来る区画の穴に落ちます。1つ目の皿の「通過」に落ちると、筒を通って2つ目の皿へ進みます。確定告知はタップなしで必ず確変です。</p>
     <p>項目の種類・倍率・出現率は、連チャン画面の「設定」で変えられます。</p>
     <p>連チャンが上限（今は<i id="helpLimit"></i>回）に達するとCOMPLETE。その倍率のポイントを獲得します。</p>
+    <h3>ルーレット前の報酬</h3>
+    <p>回す前に報酬を持っている前提で、ルーレットの結果と合わせて計算します。報酬の額（基準ポイントの0〜100倍）と扱いは「設定」で選びます。0倍ならルーレットだけの点数になります。</p>
+    <p><b>守る</b>：×0や逆払いになっても、報酬は失いません。<br><b>賭ける</b>：×0で報酬も失い、逆払いでは報酬の分も支払います。</p>
+    <table class="help-table">
+      <caption>例：基準100ポイント、報酬10倍（1,000）、倍率×2で終わったとき</caption>
+      <thead><tr><th scope="col">結果</th><th scope="col">守る</th><th scope="col">賭ける</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">STOP・COMPLETE</th><td>1,000＋200<b>+1,200</b></td><td>1,000＋200<b>+1,200</b></td></tr>
+        <tr><th scope="row">×0</th><td>報酬は残る<b>+1,000</b></td><td>報酬も失う<b>0</b></td></tr>
+        <tr><th scope="row">逆払い</th><td>1,000−200<b>+800</b></td><td>−（1,000＋200）<b>−1,200</b></td></tr>
+      </tbody>
+    </table>
+    <p class="note">今の設定は、報酬<i id="helpReward"></i>です。「今の期待値」は、ここから狙わずに続けた場合の、報酬込みの平均です。</p>
     <h3>レート決定ルーレット</h3>
     <p>連チャンルーレットとは別のルーレットです。画面上部の「レート」で切り替えます。連チャンはなく、1回で金額が決まります。最低額・最高額・平均値・分散度と、金額ごとの確率は、レート画面の「設定」で変えられます。金額の追加や削除もできます。</p>
     <p class="note">当たる確率は、見えているマスの幅のとおりです。「確変?!」の分岐も、演出の盤面に見えている区画の大きさのとおりです。</p>
@@ -176,7 +196,7 @@
 <div id="settingsModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="sTitle" hidden>
   <div class="sheet">
     <div class="sheet-head"><h2 id="sTitle">設定</h2><button type="button" class="close" data-close>閉じる</button></div>
-    <p id="lockNote" class="lock chain-only" hidden>基準ポイント・連チャン上限・確変・平均点数・分散度・項目は、ゲームが終わると変更できます。</p>
+    <p id="lockNote" class="lock chain-only" hidden>基準ポイント・ルーレット前の報酬・連チャン上限・確変・平均点数・分散度・項目は、ゲームが終わると変更できます。</p>
     <fieldset id="rateSettings" class="rate-only">
       <div class="row"><label for="rMin">最低額</label><input id="rMin" type="number" inputmode="numeric" min="1" max="999999" step="1"></div>
       <div class="row"><label for="rMax">最高額</label><input id="rMax" type="number" inputmode="numeric" min="2" max="1000000" step="1"></div>
@@ -207,13 +227,29 @@
     </fieldset>
     <fieldset id="gameSettings" class="chain-only">
       <div class="row"><label for="base">基準ポイント</label><input id="base" type="number" inputmode="numeric" min="1" max="1000000" step="1"></div>
+      <div class="row"><label for="reward">ルーレット前の報酬<small>基準ポイントの何倍か（0〜100）</small></label><input id="reward" type="number" inputmode="numeric" min="0" max="100" step="1"></div>
+      <div class="row"><span id="holdLabel">報酬の扱い<small id="holdNote"></small></span><div class="seg" id="holdSeg" role="group" aria-labelledby="holdLabel"><button type="button" data-v="keep">守る</button><button type="button" data-v="bet">賭ける</button></div></div>
       <div class="row"><span id="limitLabel">連チャン上限</span><div class="seg" id="limitSeg" role="group" aria-labelledby="limitLabel"></div></div>
       <div class="row"><span id="kakuLabel">確変</span><div class="seg" id="kakuSeg" role="group" aria-labelledby="kakuLabel">
         <button type="button" data-v="1">あり</button><button type="button" data-v="0">なし</button></div></div>
       <div class="tune">
-        <div class="tune-head"><label for="avg">平均点数<small>1ゲームあたり</small></label><input id="avg" type="number" step="any"></div>
-        <input id="avgRange" class="slider" type="range" min="0" max="1000" step="1" aria-label="平均点数">
+        <div class="tune-head"><label for="avg">ルーレットの<wbr>平均点数<small>1ゲームあたり</small></label><input id="avg" type="number" step="any"></div>
+        <input id="avgRange" class="slider" type="range" min="0" max="1000" step="1" aria-label="ルーレットの平均点数">
         <p class="ends"><span id="avgMin"></span><span id="avgMax"></span></p>
+      </div>
+      <div class="tune" id="withReward">
+        <div class="bars-head"><h3>報酬込みの期待値</h3></div>
+        <p class="wr-main"><span>合計の平均</span><b id="wrAvg"></b><i id="wrTimes"></i></p>
+        <p id="wrParts" class="wr-parts"></p>
+        <dl class="tune-stats">
+          <div><dt>ばらつき（標準偏差）</dt><dd id="wrSd"></dd></div>
+          <div><dt>合計マイナスの確率</dt><dd id="wrBelow"></dd></div>
+        </dl>
+        <dl class="tune-stats wr-vs" id="wrVs">
+          <div data-v="keep"><dt>「守る」の平均</dt><dd id="wrKeep"></dd></div>
+          <div data-v="bet"><dt>「賭ける」の平均</dt><dd id="wrBet"></dd></div>
+        </dl>
+        <p class="note">狙わずに止めた場合の値です。</p>
       </div>
       <div class="tune">
         <div class="tune-head"><label for="rateRange">分散度<small>平均と固定した項目はそのまま、勝敗の差を変える</small></label><output id="rateOut"></output></div>
@@ -242,7 +278,7 @@
             <li data-v="zero"><span class="chip b-zero">×0</span><div class="rate-bar"><i class="b-zero"></i></div><span></span><input class="field pc" type="text" inputmode="decimal" autocomplete="off" aria-label="×0に分岐する割合（%）"><span class="unit">%</span></li>
           </ul>
           <p id="splitMsg" class="rate-msg" role="status"></p>
-          <p class="note">逆払いと×0の割合を決めると、残りが確変になります。平均点数などは、狙わずに止めた場合の計算です。</p>
+          <p class="note">逆払いと×0の割合を決めると、残りが確変になります。ルーレットの平均点数などは、狙わずに止めた場合の計算です。</p>
         </div>
         <p class="note">出現率と「×」の倍率は、数字を押して変えられます。鍵を閉じた項目（金色）は、平均点数や分散度を動かしても出現率が変わりません。数字を入れた項目は自動で固定されます。</p>
         <button type="button" id="tuneReset" class="plain">標準の配分に戻す</button>

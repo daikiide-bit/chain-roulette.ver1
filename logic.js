@@ -54,6 +54,8 @@
     kakuhenSpins: 3,            // 確変の継続スピン数
     limits: [5, 7, 10],         // 選択できる連チャン上限
     base: { min: 1, max: 1000000 },
+    reward: { min: 0, max: 100 },       // ルーレット前の報酬（基準ポイントの何倍か。整数）
+    hold: ['keep', 'bet'],              // 報酬の扱い。keep: 守る（負けても失わない）、bet: 賭ける（×0 で失い、逆払いでは報酬の分も支払う）
     stopMargin: 0.12,           // 停止位置が境界に近づける限界（マス幅に対する割合）
     historySize: 20,
     tuning: {
@@ -81,7 +83,7 @@
       split: { reverse: 250, zero: 125 },      //「確変?!」のうち逆払い・×0 になる割合（0.1%単位）。残りが確変
       base: 100, limit: 7, kakuhen: true,
       vary: true,               //「確変?!」の演出。true: 期待度で変化、false: パネルのみ
-      timing: 'weak',           // タイミングの影響。none: なし、weak: 弱、strong: 強
+      timing: 'weak', reward: 10, hold: 'keep',           // タイミングの影響。none: なし、weak: 弱、strong: 強
       sound: true, vibrate: true, short: false, auto: false,
     },
   };
@@ -230,12 +232,13 @@
       table,            // 盤面ごとのマスの並びと幅。ゲームの途中で設定が変わっても影響しない
       split: splitOf(settings),      //「確変?!」の分岐の割合 [確変, 逆払い, ×0]
       base: settings.base, limit: settings.limit, kakuhen: settings.kakuhen,
+      reward: settings.reward, hold: settings.hold,      // ルーレット前の報酬と、その扱い
       mult: 1, chain: 0, mode: 'normal', left: 0,
       hadKakuhen: false, hadSuper: false,
       rotation: offBorder(rotation || 0, table[settings.kakuhen ? 'normal' : 'noKakuhen'].w),
       shows: [],        // このゲームで出た「確変?!」の演出（履歴に残す）
       pending: null,    // 回転前に保存する抽選結果 { id, index, offset }。「確変?!」なら演出 { show, split, plain, slip } も入る
-      finished: null,   // { result: 'stop'|'reverse'|'zero'|'complete', delta, via }。via は「確変?!」から分岐した印
+      finished: null,   // { result: 'stop'|'reverse'|'zero'|'complete', delta, reward, via }。delta はルーレット分、reward は報酬分の増減で、足すと合計。via は「確変?!」から分岐した印
     };
   }
 
@@ -257,6 +260,15 @@
     return { mode, left: rest };
   }
 
+  /** 終わり方ごとの、報酬分の増減（基準ポイントの何倍か） */
+  function rewardOf(g, result) {
+    const W = g.reward || 0;
+    if (g.hold !== 'bet' || result === 'stop' || result === 'complete') return W;
+    return result === 'reverse' && W ? -W : 0;
+  }
+  /** 今の倍率のまま result で終わったときの、報酬込みの合計（点数） */
+  const totalIf = (g, result) => g.base * (rewardOf(g, result) + (result === 'zero' ? 0 : result === 'reverse' ? -g.mult : g.mult));
+
   /**
    * 止まったマスを適用する（純粋関数）。
    * effects には再生する演出を、優先順位を解決した順番で入れる。
@@ -269,7 +281,7 @@
     const out = { cell, index, key, before: game, after: g, effects: [], kakuhenEnded: false };
 
     if (!continues(cell)) {
-      g.finished = { result: cell, delta: cell === 'zero' ? 0 : (cell === 'stop' ? 1 : -1) * g.base * g.mult };
+      g.finished = { result: cell, delta: cell === 'zero' ? 0 : (cell === 'stop' ? 1 : -1) * g.base * g.mult, reward: g.base * rewardOf(g, cell) };
       if (split) g.finished.via = true;
       out.effects.push(cell);
       return out;
@@ -282,7 +294,7 @@
 
     // 上限到達はすべてに優先。終わるのでモードは移行しない
     if (g.chain >= g.limit) {
-      g.finished = { result: 'complete', delta: g.base * g.mult };
+      g.finished = { result: 'complete', delta: g.base * g.mult, reward: g.base * rewardOf(g, 'complete') };
       out.effects.push('complete');
       return out;
     }
@@ -355,28 +367,51 @@
 
   /** 1ゲームの成績（基準ポイント比）を、抽選せずに厳密に計算する。odds は {盤面: [{k, p}]}、split は「確変?!」の分岐の割合 */
   function chainStats(odds, limit, kakuhen, split) {
+    const r = chainWalk(odds, kakuhen, split)(limit, 'normal', 0);
+    return Object.assign({}, r, { sd: Math.sqrt(Math.max(0, r.sq - r.avg * r.avg)) });
+  }
+  /** 途中の状態からの成績を求める関数 walk(rest, mode, left) を作る */
+  function chainWalk(odds, kakuhen, split) {
     const memo = new Map();
-    // rest: あと何回続けば上限か。倍率1から始めたときの 平均・二乗平均・プラス率・COMPLETE率・確変に入る率
+    // rest: あと何回続けば上限か。倍率1から始めたときの 平均・二乗平均・プラス率・COMPLETE率・確変に入る率。
+    // minus: 逆払いで終わる確率、abs: ×0 以外で終わるときの 確率×倍率 の合計
     const walk = (rest, mode, left) => {
       const id = rest * 100 + left * 10 + 'nks'.indexOf(mode[0]);
       if (memo.has(id)) return memo.get(id);
-      const r = { avg: 0, sq: 0, plus: 0, complete: 0, kakuhen: 0 };
+      const r = { avg: 0, sq: 0, plus: 0, complete: 0, kakuhen: 0, minus: 0, abs: 0 };
       for (const { k, p: all } of odds[kakuhen ? mode : 'noKakuhen']) {
         const n = multOf(k), p = k === 'kakuhen' ? (all * split[0]) / 1000 : all;
-        if (k === 'kakuhen') { const lose = (all * split[1]) / 1000; r.avg -= lose; r.sq += lose; }
+        if (k === 'kakuhen') { const lose = (all * split[1]) / 1000; r.avg -= lose; r.sq += lose; r.minus += lose; r.abs += lose; }
         if (!n) {
-          if (k === 'stop') { r.avg += p; r.sq += p; r.plus += p; } else if (k === 'reverse') { r.avg -= p; r.sq += p; }
+          if (k === 'stop') { r.avg += p; r.sq += p; r.plus += p; r.abs += p; } else if (k === 'reverse') { r.avg -= p; r.sq += p; r.minus += p; r.abs += p; }
           continue;
         }
-        const m = nextMode(mode, left, k), g = rest > 1 ? walk(rest - 1, m.mode, m.left) : { avg: 1, sq: 1, plus: 1, complete: 1, kakuhen: 0 };
+        const m = nextMode(mode, left, k), g = rest > 1 ? walk(rest - 1, m.mode, m.left) : { avg: 1, sq: 1, plus: 1, complete: 1, kakuhen: 0, minus: 0, abs: 1 };
         r.avg += p * n * g.avg; r.sq += p * n * n * g.sq; r.plus += p * g.plus; r.complete += p * g.complete;
+        r.minus += p * g.minus; r.abs += p * n * g.abs;
         r.kakuhen += p * (k === 'kakuhen' ? 1 : g.kakuhen);
       }
       memo.set(id, r);
       return r;
     };
-    const r = walk(limit, 'normal', 0);
-    return { avg: r.avg, sd: Math.sqrt(Math.max(0, r.sq - r.avg * r.avg)), plus: r.plus, complete: r.complete, kakuhen: r.kakuhen };
+    return walk;
+  }
+  /** 逆払いで終わり、そのときの倍率が W より大きい確率 */
+  function lossOver(odds, limit, kakuhen, split, W) {
+    const walk = chainWalk(odds, kakuhen, split), memo = new Map();
+    const go = (rest, mode, left, M) => {
+      if (M > W) return rest ? walk(rest, mode, left).minus : 0;
+      if (!rest) return 0;
+      const id = [rest, mode, left, M].join();
+      if (!memo.has(id)) memo.set(id, sum(odds[kakuhen ? mode : 'noKakuhen'].map(({ k, p }) => {
+        const n = multOf(k);
+        if (!n) return 0;      // ここでの逆払いは倍率 M ≤ W なので、合計はマイナスにならない
+        const m = nextMode(mode, left, k);
+        return (k === 'kakuhen' ? (p * split[0]) / 1000 : p) * go(rest - 1, m.mode, m.left, M * n);
+      })));
+      return memo.get(id);
+    };
+    return go(limit, 'normal', 0, 1);
   }
 
   const cache = new Map();
@@ -498,6 +533,27 @@
       const x = solve(s), odds = oddsAt(s, x.a, x.b), r = reach(s);
       return Object.assign({ odds, spreadWorks: r.sdUp - r.sdDown > 1e-3 * (r.sdUp + 0.01) }, chainStats(odds, s.limit, s.kakuhen, splitOf(s)));
     });
+  }
+
+  /** ルーレット前の報酬を含めた成績（基準ポイント比）。below は、合計がマイナスになる確率 */
+  function rewardStats(s, hold) {
+    const a = analyze(s), W = s.reward, how = hold || s.hold;
+    if (how === 'keep') {
+      const below = cached(`below${W}/${s.avg}/${s.spread}${tuneKey(s)}`, () => lossOver(a.odds, s.limit, s.kakuhen, splitOf(s), W));
+      return { avg: W + a.avg, sd: a.sd, below };
+    }
+    const avg = W * (a.plus - a.minus) + a.avg;
+    return { avg, sd: W ? Math.sqrt(Math.max(0, W * W * (a.plus + a.minus) + 2 * W * a.abs + a.sq - avg * avg)) : a.sd, below: a.minus };
+  }
+  /** ゲームの今の状態からの、報酬込みの平均（基準ポイント比）。見えている盤面のマスの幅から計算し、抽選済みの結果は見ない */
+  function outlook(g) {
+    const r = cached(`outlook${JSON.stringify([g.table, g.split, g.kakuhen, g.limit - g.chain, g.mode, g.left])}`, () => {
+      const odds = {};
+      for (const key of keysFor(g.kakuhen)) odds[key] = g.table[key].cells.map((k, i) => ({ k, p: g.table[key].w[i] / FULL }));
+      return chainWalk(odds, g.kakuhen, g.split)(g.limit - g.chain, g.mode, g.left);
+    });
+    const W = g.reward || 0;
+    return (g.hold === 'bet' ? W * (r.plus - r.minus) : W) + g.mult * r.avg;
   }
 
   /** 平均を範囲内に収め、元の配分と同じなら null（指定なし）に戻す */
@@ -918,8 +974,8 @@
    * 設定・履歴・記録・進行中ゲームを1つにまとめ、常に一括で書き込む。
    * 「結果の確定」と「合計への加算」がずれて保存されることを防ぐため。 */
   /** games・plus・sum は実績の集計用（集計を始めてからのゲームだけを数える） */
-  /** shows は演出ごとの [出た回数, 確変に入った回数] */
-  const newRecords = () => ({ total: 0, best: 0, games: 0, plus: 0, sum: 0, shows: Object.fromEntries(Object.keys(CONFIG.shows).map((k) => [k, [0, 0]])) });
+  /** sum はルーレット分だけ。all は報酬込みの [ゲーム数, 合計]。shows は演出ごとの [出た回数, 確変に入った回数] */
+  const newRecords = () => ({ total: 0, best: 0, games: 0, plus: 0, sum: 0, all: [0, 0], shows: Object.fromEntries(Object.keys(CONFIG.shows).map((k) => [k, [0, 0]])) });
   const isShow = (k) => typeof k === 'string' && Object.keys(CONFIG.shows).includes(k);
 
   function newSave() {
@@ -931,6 +987,11 @@
     const n = Math.floor(Number(v));
     if (!Number.isFinite(n)) return null;
     return Math.min(CONFIG.base.max, Math.max(CONFIG.base.min, n));
+  }
+
+  function clampReward(v) {
+    const n = Math.floor(Number(v));
+    return Number.isFinite(n) ? Math.min(CONFIG.reward.max, Math.max(CONFIG.reward.min, n)) : null;
   }
 
   /** 抽選し、結果を pending に入れる。「確変?!」なら演出も選ぶ。分岐先は、タップしたときに commitSpin で決まる。すでに抽選済み・終了済みなら何もしない */
@@ -973,12 +1034,14 @@
       next.history = [{
         id: a.id, result: f.result, chain: a.chain, mult: a.mult, delta: f.delta,
         kakuhen: a.hadKakuhen, super: a.hadSuper, via: !!f.via, shows: a.shows,
+        reward: f.reward, stake: a.reward || 0, hold: a.hold || 'keep',      // 報酬分の増減と、賭けたときの条件
       }].concat(save.history).slice(0, CONFIG.historySize);
-      const R = next.records || save.records;
+      const R = next.records || save.records, all = f.delta + f.reward;
       next.records = {
-        total: R.total + f.delta,
+        total: R.total + all,
         best: Math.max(R.best, a.chain),
         games: R.games + 1, plus: R.plus + (f.delta > 0 ? 1 : 0), sum: R.sum + f.delta,
+        all: [R.all[0] + 1, R.all[1] + all],
         shows: R.shows,
       };
       if (R.best > 0 && a.chain > R.best) a.finished = Object.assign({}, f, { newBest: true });
@@ -1005,11 +1068,13 @@
    */
   function changeSettings(save, patch) {
     const p = Object.assign({}, patch);
-    if (inProgress(save.game)) for (const k of ['base', 'limit', 'kakuhen', 'avg', 'spread', 'items']) delete p[k];
+    if (inProgress(save.game)) for (const k of ['base', 'reward', 'hold', 'limit', 'kakuhen', 'avg', 'spread', 'items']) delete p[k];
     delete p.pins;
     delete p.split;
     if (p.items === null) { p.pins = {}; p.split = CONFIG.defaults.split; } else delete p.items;
     if ('base' in p) { p.base = clampBase(p.base); if (p.base === null) delete p.base; }
+    if ('reward' in p) { p.reward = clampReward(p.reward); if (p.reward === null) delete p.reward; }
+    if ('hold' in p && !CONFIG.hold.includes(p.hold)) delete p.hold;
     if ('timing' in p && !Object.keys(CONFIG.timing).includes(p.timing)) delete p.timing;
     if ('limit' in p && !CONFIG.limits.includes(p.limit)) delete p.limit;
     if ('spread' in p) { p.spread = clampSpread(p.spread); if (p.spread === null) delete p.spread; }
@@ -1033,6 +1098,8 @@
     if (typeof r.timing === 'string' && Object.keys(CONFIG.timing).includes(r.timing)) s.settings.timing = r.timing;
     if (CONFIG.limits.includes(r.limit)) s.settings.limit = r.limit;
     if (typeof r.base === 'number' && clampBase(r.base) !== null) s.settings.base = clampBase(r.base);
+    if (typeof r.reward === 'number' && clampReward(r.reward) !== null) s.settings.reward = clampReward(r.reward);
+    if (CONFIG.hold.includes(r.hold)) s.settings.hold = r.hold;
     if (clampSpread(r.spread) !== null) s.settings.spread = clampSpread(r.spread);
     else if (Number.isFinite(r.rate)) s.settings.spread = clampSpread(r.rate <= 0.125 ? (r.rate - 0.05) / 0.0015 : 50 + (r.rate - 0.125) * 400);   // 旧形式：確変率 5〜25%
     const q = r.split;
@@ -1044,7 +1111,8 @@
       s.history = raw.history.filter((h) => h && typeof h.id === 'string'
         && ['stop', 'reverse', 'zero', 'complete'].includes(h.result)
         && [h.chain, h.mult, h.delta].every(Number.isFinite)).slice(0, CONFIG.historySize)
-        .map((h) => ('shows' in h ? Object.assign({}, h, { shows: Array.isArray(h.shows) ? h.shows.filter(isShow).slice(0, 10) : [] }) : h));
+        .map((h) => ('shows' in h ? Object.assign({}, h, { shows: Array.isArray(h.shows) ? h.shows.filter(isShow).slice(0, 10) : [] }) : h))
+        .map((h) => (Number.isFinite(h.reward) && Number.isFinite(h.stake) && CONFIG.hold.includes(h.hold) ? h : Object.assign({}, h, { reward: 0, stake: 0, hold: 'keep' })));      // 報酬ができる前の履歴は、ルーレット分だけ
     }
     const rec = raw.records || {};
     if (Number.isFinite(rec.total)) s.records.total = rec.total;
@@ -1052,6 +1120,7 @@
     if ([rec.games, rec.plus, rec.sum].every(Number.isFinite) && rec.games >= rec.plus && rec.plus >= 0) {
       s.records.games = rec.games; s.records.plus = rec.plus; s.records.sum = rec.sum;
     }
+    if (Array.isArray(rec.all) && rec.all.length === 2 && rec.all.every(Number.isFinite) && rec.all[0] >= 0) s.records.all = rec.all.slice();
     if (rec.shows && typeof rec.shows === 'object') for (const k of Object.keys(s.records.shows)) {
       const x = rec.shows[k];
       if (Array.isArray(x) && x.length === 2 && x.every((n) => Number.isInteger(n) && n >= 0) && x[1] <= x[0]) s.records.shows[k] = [x[0], x[1]];
@@ -1069,6 +1138,12 @@
       else s.game = newGame(s.settings, s.game.rotation);
     }
     s.game = Object.assign({}, s.game, { shows: Array.isArray(s.game.shows) ? s.game.shows.filter(isShow).slice(0, 10) : [] });
+    // 報酬ができる前の形式：途中のゲームは報酬0のまま最後まで続け、まだ始めていなければ今の設定で作り直す
+    if (!(Number.isInteger(s.game.reward) && clampReward(s.game.reward) === s.game.reward && CONFIG.hold.includes(s.game.hold))) {
+      if (inProgress(s.game) || s.game.finished) s.game = Object.assign({}, s.game, { reward: 0, hold: 'keep' });
+      else s.game = newGame(s.settings, s.game.rotation);
+    }
+    if (s.game.finished && !Number.isFinite(s.game.finished.reward)) s.game.finished = Object.assign({}, s.game.finished, { reward: 0 });
     // 分岐先を回転前に決めていた頃の形式：タップで決めるので使わない
     const p = s.game.pending;
     if (p && ('branch' in p || !validShow(p))) s.game = Object.assign({}, s.game, { pending: { id: p.id, index: p.index, offset: p.offset } });
@@ -1115,7 +1190,7 @@
 
   return {
     CONFIG, multOf, canUse, randomInt, randomOffset, drawIndex, wheelKey, tableOf, continueRate,
-    BRANCHES, splitOf, branchAt, showTable, showOf, drawSlip, randomSpot, waitsTap, cellGeo, pointerAt, analyze, avgRange, editChain, editSplit,
+    BRANCHES, splitOf, branchAt, showTable, showOf, drawSlip, randomSpot, waitsTap, cellGeo, pointerAt, analyze, rewardStats, outlook, totalIf, avgRange, editChain, editSplit,
     stopAngle, indexAt, spinEnd, spinEase, newGame, inProgress, applyCell, themeOf, expectedValue,
     rateTable, rateMeanRange, changeRate, editRate, beginRate, commitRate, clearRate,
     newSave, sanitize, beginSpin, commitSpin, nextGame, changeSettings, resetRecords, clampBase,
