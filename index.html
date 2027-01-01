@@ -58,12 +58,14 @@
   <section class="hud flip-only" aria-label="フリップの状態">
     <div class="hud-top"><p id="flNext" class="mode"></p><p id="flShield" class="fl-shield"></p></div>
     <div class="mult rate-now"><b id="flNow">?</b></div>
+    <div id="flMode" class="fl-mode" hidden><span id="flModeName">払う人</span><div class="seg fl-pay-seg" role="group" aria-labelledby="flModeName"></div></div>
     <p class="rate-sub fl-sub"><span id="flSub"></span><button type="button" id="flRepick" hidden>選び直す</button></p>
     <dl class="stats">
       <div><dt id="flAName"></dt><dd id="flA"></dd></div>
       <div class="wide"><dt id="flBName"></dt><dd id="flB"></dd></div>
       <div><dt id="flCName"></dt><dd id="flC"></dd></div>
     </dl>
+    <p class="fl-pair"><button type="button" id="flPair"></button></p>
   </section>
 
   <section class="stage">
@@ -81,6 +83,7 @@
     <div id="flPick" class="fl-pick flip-only" role="group" aria-labelledby="flPickName" hidden>
       <p id="flPickName">フリップで勝った人をタップ</p>
       <div id="flPickList"></div>
+      <div id="flPayFoot" class="fl-pay-foot" hidden><b id="flPayCount" aria-live="polite"></b><button type="button" id="flPayAll">全員</button></div>
     </div>
   </section>
 
@@ -115,7 +118,10 @@
       <div><dt id="resTotalName">合計</dt><dd id="resTotal"></dd></div>
     </dl>
     <p id="resBadges" class="badges"></p>
-    <button type="button" id="again" class="spin again">もう一度遊ぶ</button>
+    <div class="res-go">
+      <button type="button" id="again" class="spin again">もう一度遊ぶ</button>
+      <button type="button" id="resFlip" class="plain to-flip">フリップへ</button>
+    </div>
     <div class="res-tools">
       <button type="button" class="tool" id="resHistory">履歴</button>
       <button type="button" class="tool" id="resSettings">設定</button>
@@ -131,7 +137,7 @@
     <p id="rrValue" class="res-delta"><span></span></p>
     <p id="rrChance" class="note"></p>
     <button type="button" id="rateAgain" class="spin again">もう一度決める</button>
-    <button type="button" id="rrFlip" class="plain">この金額でフリップ</button>
+    <button type="button" id="rrFlip" class="plain to-flip">この金額でフリップ</button>
     <div class="res-tools">
       <button type="button" class="tool" id="rrHistory">履歴</button>
       <button type="button" class="tool" id="rrSettings">設定</button>
@@ -236,24 +242,38 @@
     <h3>レート決定ルーレット</h3>
     <p>連チャンルーレットとは別のルーレットです。画面上部の「レート」で切り替えます。連チャンはなく、1回で金額が決まります。金額は最低額刻みで並びます（最低額が100なら100、200、300…）。最大16種類で、それより多くなるときは最低額の倍数から選びます。最低額・最高額・平均値・分散度と、金額ごとの確率は、レート画面の「設定」で変えられます。金額の追加や削除もできます。</p>
     <h3 id="helpFlip">フリップ</h3>
-    <p>実際のカードで行ったポーカーのフリップで、勝った人が回すルーレットです。結果の点数を、負けた人が払います。画面上部の「フリップ」で切り替えます。扱うのはポイントだけです。</p>
+    <p>実際のカードで行ったポーカーのフリップで、勝った人が回すルーレットです。結果の点数を、払う人に選ばれた人が払います。画面上部の「フリップ」で切り替えます。扱うのはポイントだけです。</p>
     <ol class="steps">
       <li>フリップで勝った人の名前をタップします。<b>引き分けのときは回さず、フリップをやり直します。</b></li>
-      <li>スタート盤を1回、必ず回します。</li>
+      <li>払う人の名前をタップします（複数可）。<b>フリップに参加して負けた人を、払う人に選びます。</b></li>
+      <li>スタート盤を1回、必ず回します。回したあとは、払う人を変えられません。</li>
       <li>終わるまで、勝負盤を回します。回すボタンは1つだけで、途中で降りることはありません。</li>
       <li>STOP・没収・逆払い・上限（MAX）のどれかで終わり、精算します。</li>
     </ol>
     <ul class="help">
-      <li><b class="b-stop">STOP</b><span>今の獲得予定で確定して終了。負けた人が、それぞれその点数を払う。盾を持っていても終わる</span></li>
+      <li><b class="b-stop">STOP</b><span>今の獲得予定で確定して終了。払う人が、それぞれその点数を払う。盾を持っていても終わる</span></li>
       <li><b class="b-fplus">＋−×÷</b><span>獲得予定に足す・引く・掛ける・割る。割った端数は切り上げ。1倍より下にはならない</span></li>
       <li><b class="b-flose">没収</b><span>獲得予定がなくなり、0点で終了</span></li>
-      <li><b class="b-reverse">逆払い</b><span>回した人が、ほかの全員に獲得予定の点数を払って終了</span></li>
+      <li><b class="b-reverse">逆払い</b><span>回した人が、払う人それぞれに獲得予定の点数を払って終了</span></li>
       <li><b class="b-fshield">盾</b><span>没収か逆払いを1回だけ防ぐ。防ぐと盾は消え、獲得予定はそのまま。持っているときに出たら<i id="helpGuard"></i>になる</span></li>
       <li><b class="b-fhot">激アツ</b><span>続けて激アツ盤を必ず1回回す。盾は持ち越す</span></li>
     </ul>
-    <p>上限（今は<i id="helpFlipLimit"></i>倍）に達するとMAXになり、その点数で終わります。3人以上なら、回した人は全員分を受け取ります。「自動再スピン」をオンにすると、スタート盤を回したあとは終わるまで自動で回ります。</p>
+    <p>上限（今は<i id="helpFlipLimit"></i>倍）に達するとMAXになり、その点数で終わります。「自動再スピン」をオンにすると、スタート盤を回したあとは終わるまで自動で回ります。</p>
+    <h3>払う人の2つのモード</h3>
+    <p><b>毎回選ぶ</b>：払う人を1人以上選んでから回します。前回の参加者が最初から選ばれています。<br><b>総取り</b>：選ばずに回せます。回す人のほかの全員が払う人になります。</p>
+    <p>回す人や払う人を選ぶ画面か、「設定」で切り替えます。参加者が2人のときは、どちらでも相手が払う人になります。</p>
+    <table class="help-table">
+      <caption>例：参加者4人（Aが回す）、基準100ポイント、8倍で終わったとき</caption>
+      <thead><tr><th scope="col">結果</th><th scope="col">毎回選ぶ<br>（B・C）</th><th scope="col">総取り</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">STOP・MAX</th><td><b>A +1,600</b>B・C 各−800<br>D 0</td><td><b>A +2,400</b>B・C・D 各−800</td></tr>
+        <tr><th scope="row">逆払い</th><td><b>A −1,600</b>B・C 各+800<br>D 0</td><td><b>A −2,400</b>B・C・D 各+800</td></tr>
+        <tr><th scope="row">没収</th><td><b>全員 0</b></td><td><b>全員 0</b></td></tr>
+      </tbody>
+    </table>
+    <h3>フリップの確率</h3>
     <div id="helpFlipOdds"></div>
-    <p>今の設定の平均値は<i id="helpFlipAvg"></i>です。負けた人1人が払う額の平均で、逆払いはマイナスとして数えます。プラスで終わる確率は<i id="helpFlipPlus"></i>、勝負盤で負ける確率は、盾がなければ毎回<i id="helpFlipRisk"></i>です。SPINボタンの「今の期待値」は、今の状態から終わるまで回したときの、1人あたりの平均です。</p>
+    <p>今の設定の平均値は<i id="helpFlipAvg"></i>です。払う人1人が払う額の平均で、逆払いはマイナスとして数えます。プラスで終わる確率は<i id="helpFlipPlus"></i>、勝負盤で負ける確率は、盾がなければ毎回<i id="helpFlipRisk"></i>です。SPINボタンの「今の期待値」は、今の状態から終わるまで回したときの、1人あたりの平均です。</p>
     <p>平均値・分散度・勝負盤の項目と出現率は、フリップ画面の「設定」で変えられます。スタート盤と激アツ盤は変わりません。ゲームの途中で配分が変わることもありません。</p>
     <p><b>フリップの勝率が同じなら、平均や分散度をどう変えても、長い目で見た全員の収支は0になります。</b></p>
     <p class="note">当たる確率は、見えているマスの幅のとおりです。「確変?!」の分岐も、演出の盤面に見えている区画の大きさのとおりです。</p>
@@ -298,6 +318,7 @@
     <fieldset id="flipSettings" class="flip-only">
       <div class="row"><label for="flBase">基準ポイント</label><input id="flBase" type="number" inputmode="numeric" min="1" max="1000000" step="1"></div>
       <div class="row"><span id="flLimitLabel">上限<small>達するとMAXで終わる</small></span><div class="seg" id="flLimitSeg" role="group" aria-labelledby="flLimitLabel"></div></div>
+      <div class="row"><span id="flPayLabel">払う人<small>総取りは、ほかの全員が払う</small></span><div class="seg fl-pay-seg" role="group" aria-labelledby="flPayLabel"></div></div>
       <div class="tune">
         <div class="bars-head"><h3>参加者</h3><span id="flCount"></span></div>
         <ul id="flPeople" class="fl-people"></ul>
@@ -306,7 +327,7 @@
         <p class="note">名前を押すと変えられます。収支が残っている人が抜けても、収支表には残ります。</p>
       </div>
       <div class="tune">
-        <div class="tune-head"><label for="flAvg">平均値<small>負けた人1人が払う額の平均</small></label><input id="flAvg" type="number" step="any"></div>
+        <div class="tune-head"><label for="flAvg">平均値<small>払う人1人が払う額の平均</small></label><input id="flAvg" type="number" step="any"></div>
         <input id="flAvgRange" class="slider" type="range" min="0" max="1000" step="1" aria-label="平均値">
         <p class="ends"><span id="flAvgMin"></span><b id="flAvgTimes"></b><span id="flAvgMax"></span></p>
       </div>

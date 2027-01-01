@@ -1045,7 +1045,7 @@ const boardOf = (s, key) => L.flipTable(s.flip.game, key);
 function flipTo(s, k) { const g = s.flip.game, i = boardOf(s).cells.indexOf(k); assert.notEqual(i, -1, `${g.wheel} に ${k} がない`); const a = L.beginFlip(s, i); return L.commitFlip(a, a.flip.game.pending.id).save; }
 const flipRun = (s, ...list) => list.reduce(flipTo, s);
 /** 途中の状態を直接作る */
-const flipAt = (s, P, shield, wheel) => Object.assign({}, s, { flip: Object.assign({}, s.flip, { game: Object.assign({}, s.flip.game, { P, shield: !!shield, wheel: wheel || 'fight', steps: [{ k: '+1', P, shield: !!shield, guard: null, edge: null }] }) }) });
+const flipAt = (s, P, shield, wheel) => Object.assign({}, s, { flip: Object.assign({}, s.flip, { game: Object.assign({}, s.flip.game, { payers: L.flipPayers(s.flip), all: s.flip.settings.pay === 'all', P, shield: !!shield, wheel: wheel || 'fight', steps: [{ k: '+1', P, shield: !!shield, guard: null, edge: null }] }) }) });
 const sums = (s) => s.flip.people.map((x) => x.sum);
 const keep = (s) => JSON.parse(JSON.stringify(s));
 const reload = (s) => { const t = L.sanitize(keep(s)); assert.deepEqual(t, s, '再読込で変わらない'); return t; };
@@ -1245,7 +1245,7 @@ test('フリップ：上限に達したらMAXとして終わる', () => {
 
 test('フリップ：2人・3人・10人のどの終わり方でも、収支の合計は0。取り消すと元に戻る', () => {
   for (const n of [2, 3, 10]) for (const end of ['stop', 'lose', 'reverse', 'max']) {
-    let s = F0({ base: 300 }, n);
+    let s = F0({ base: 300, pay: 'all' }, n);
     s = Object.assign({}, s, { flip: Object.assign({}, s.flip, { people: s.flip.people.map((x, i) => Object.assign({}, x, { sum: i ? 100 : -100 * (n - 1) })) }) });
     const was = sums(s);
     s = L.pickFlip(s, n); s = flipAt(s, end === 'max' ? 99 : 7);
@@ -1270,7 +1270,7 @@ test('フリップ：2人・3人・10人のどの終わり方でも、収支の�
 });
 
 test('フリップ：二重抽選・二重確定・二重精算が起きず、どの場面で再読込しても同じ結果', () => {
-  let s = reload(F0({ base: 250, limit: 50, avg: 6, spread: 70 }, 4));
+  let s = reload(F0({ base: 250, limit: 50, avg: 6, spread: 70, pay: 'all' }, 4));
   const begun = L.beginFlip(s);
   assert.equal(L.beginFlip(begun), begun);
   for (const t of [begun, reload(begun)]) {
@@ -1316,6 +1316,7 @@ test('フリップ：参加者は2〜10人。名前の変更、収支が残っ�
   op({ type: 'name', id: 2, name: 'あいうえおかきくけこさしす' }); assert.equal(s.flip.people[1].name, 'あいうえおかきくけこ');
   op({ type: 'add' }); op({ type: 'add' });
   assert.deepEqual(s.flip.people.map((x) => x.id), [1, 2, 3, 4]);
+  s = L.changeFlip(s, { pay: 'all' });
   s = L.pickFlip(s, 3); op({ type: 'remove', id: 3 }); assert.equal(s.flip.game.winner, null, '選んだ人が抜けたら選び直す');
   s = flipRun(L.pickFlip(s, 4), '+5', 'stop');
   s = L.clearFlip(s); assert.deepEqual(sums(s), [-500, -500, 1000]);
@@ -1329,7 +1330,7 @@ test('フリップ：参加者は2〜10人。名前の変更、収支が残っ�
 });
 
 test('フリップ：保存データがない・壊れていても動き、合計は必ず0', () => {
-  const base = keep(flipRun(F0({ base: 50 }, 3), '+5', 'x2')), bad = (fn) => { const o = keep(base); fn(o.flip); return L.sanitize(o).flip; };
+  const base = keep(flipRun(F0({ base: 50, pay: 'all' }, 3), '+5', 'x2')), bad = (fn) => { const o = keep(base); fn(o.flip); return L.sanitize(o).flip; };
   const old = keep(base); delete old.flip;
   const fresh = L.sanitize(old);
   assert.deepEqual([fresh.flip.people.length, fresh.flip.settings, fresh.flip.game.P], [2, FC.defaults, 0]);
@@ -1368,6 +1369,106 @@ test('フリップ：受け取るボタンがあった頃の保存データを�
   s = old({ wheel: 'start', P: 0, shield: false, steps: [], winner: null }); same(s);
   s = old({ id: 'g1', winner: 1, P: 5, shield: false, steps: [st('+5', 5, false)], finished: { result: 'take', pay: 1500, delta: 3000, rows: [[1, 'A', 3000], [2, 'B', -1500], [3, 'C', -1500]] } }); same(s);
   assert.equal(s.flip.game.finished.result, 'take'); assert.deepEqual(sums(L.undoFlip(s, 'g1')), [0, 0, 0]); assert.equal(L.clearFlip(s).flip.game.wheel, 'start');
+});
+
+/* ---- 払う人 ---- */
+const pays = (s) => L.flipPayers(s.flip), pay = (s, ...ids) => ids.reduce((a, id) => L.payFlip(a, id), s);
+test('フリップ 払う人：4人・基準100・8倍で、払う人を2人選んだ場合と総取りの精算が仕様どおり', () => {
+  const run = (set, end, ...ids) => flipTo(flipAt(pay(F0(set, 4), ...ids), 8), end);
+  let s = run({}, 'stop', 2, 3);
+  assert.deepEqual(sums(s), [1600, -800, -800, 0]);
+  assert.deepEqual([s.flip.game.finished.pay, s.flip.game.finished.delta], [800, 1600]);
+  assert.deepEqual(s.flip.game.finished.rows, [[1, 'プレイヤー1', 1600], [2, 'プレイヤー2', -800], [3, 'プレイヤー3', -800]], '回した人と払う人だけ');
+  assert.deepEqual(s.flip.last.rows, [[1, 1600], [2, -800], [3, -800]]);
+  const h = s.flip.history[0];
+  assert.deepEqual([h.name, h.payers, h.ids, h.all, h.n], ['プレイヤー1', ['プレイヤー2', 'プレイヤー3'], [1, 2, 3], false, 3]);
+  assert.deepEqual(sums(run({}, 'reverse', 2, 3)), [-1600, 800, 800, 0]);
+  assert.deepEqual(sums(run({}, 'lose', 2, 3)), [0, 0, 0, 0]);
+  s = run({ pay: 'all' }, 'stop');
+  assert.deepEqual(sums(s), [2400, -800, -800, -800]); assert.equal(s.flip.history[0].all, true);
+  assert.deepEqual(sums(run({ pay: 'all' }, 'reverse')), [-2400, 800, 800, 800]);
+  assert.deepEqual(sums(flipTo(flipAt(pay(F0({}, 4), 4), 99), 'x2')), [10000, 0, 0, -10000], 'MAX。払う人は1人でもよい');
+});
+
+test('フリップ 払う人：参加者2〜10人、払う人1〜9人のすべての組み合わせで、増減の合計は0。取り消すと元に戻る', () => {
+  let games = 0;
+  for (let n = 2; n <= 10; n++) {
+    const first = F0({ base: 130 }, n), was = first.flip.people.map((x, i) => (i ? 10 : -10 * (n - 1))), set = { people: first.flip.people.map((x, i) => Object.assign({}, x, { sum: was[i] })) };
+    const ready = Object.assign({}, first, { flip: Object.assign({}, first.flip, set) });
+    for (let w = 1; w <= n; w++) for (let m = 1; m < 1 << (n - 1); m++) for (const end of ['stop', 'reverse', 'lose', 'max']) {
+      games++;
+      const rest = ready.flip.people.map((x) => x.id).filter((x) => x !== w), ids = rest.filter((x, i) => m & (1 << i));
+      let s = L.pickFlip(ready, w);
+      if (n > 2) s = pay(s, ...ids);
+      const a = flipTo(flipAt(s, end === 'max' ? 99 : 6), end === 'max' ? '+1' : end), d = sums(a).map((x, i) => x - was[i]), P = end === 'max' ? 100 : 6, k = end === 'lose' ? 0 : end === 'reverse' ? -1 : 1;
+      assert.equal(d.reduce((x, y) => x + y), 0);
+      assert.deepEqual(d, a.flip.people.map((x) => (x.id === w ? k * P * 130 * ids.length : ids.includes(x.id) ? -k * P * 130 : 0) + 0), `${n}人 回す人${w} 払う人${ids}`);
+      assert.deepEqual(a.flip.game.finished.rows.map((r) => r[0]), ready.flip.people.map((x) => x.id).filter((x) => x === w || ids.includes(x)));
+      assert.deepEqual(sums(L.undoFlip(a, a.flip.game.id)), was);
+    }
+  }
+  assert.equal(games, 4 * [2, 3, 4, 5, 6, 7, 8, 9, 10].reduce((a, n) => a + n * (2 ** (n - 1) - 1), 0));
+});
+
+test('フリップ 払う人：1人以上選ぶまで回せず、スタート盤を回すと確定して変えられない', () => {
+  let s = L.pickFlip(F0({}, 4), null);
+  assert.equal(L.flipAsk(s.flip), 'winner'); assert.equal(L.payFlip(s, 2), s, '回す人が先');
+  s = L.pickFlip(s, 1);
+  assert.deepEqual([L.flipAsk(s.flip), pays(s)], ['payers', []]); assert.equal(L.beginFlip(s), s, '誰も選んでいない');
+  for (const id of [1, 9, null]) assert.equal(L.payFlip(s, id), s, '回す人・いない人は選べない');
+  s = pay(s, 3, 2); assert.deepEqual(pays(s), [2, 3]); s = pay(s, 3); assert.deepEqual(pays(s), [2], '押すたびに選ぶ・外す');
+  s = pay(s, 'all'); assert.deepEqual(pays(s), [2, 3, 4]); s = pay(s, 'all'); assert.deepEqual(pays(s), []); s = pay(s, 2, 4);
+  assert.deepEqual(pays(reload(s)), [2, 4], '選んでいる途中で再読込しても残る');
+  for (const t of [L.beginFlip(s), flipTo(s, '+5'), L.beginFlip(flipTo(s, '+5'))]) {
+    assert.deepEqual([t.flip.game.payers, pays(reload(t)), L.flipAsk(t.flip)], [[2, 4], [2, 4], null]);
+    assert.equal(L.payFlip(t, 3), t); assert.equal(L.payFlip(t, 'all'), t); assert.equal(L.changeFlip(t, { pay: 'all' }), t); assert.equal(L.pickFlip(t, null), t);
+  }
+  s = L.pickFlip(s, null); assert.deepEqual([L.flipAsk(s.flip), pays(s)], ['winner', []], '選び直すと、回す人から');
+});
+
+test('フリップ 払う人：総取りと2人のときは、選ばずに、ほかの全員が払う人になる', () => {
+  let s = L.pickFlip(F0({}, 2), 2);
+  assert.deepEqual([L.flipAsk(s.flip), pays(s)], [null, [1]]); assert.equal(L.beginFlip(s).flip.game.all, false);
+  s = L.changeFlip(s, { pay: 'all' }); assert.deepEqual([L.flipAsk(s.flip), pays(s), L.beginFlip(s).flip.game.all], [null, [1], true]);
+  s = pay(F0({}, 4), 3);
+  let all = L.changeFlip(s, { pay: 'all' }); assert.deepEqual([all.flip.game.winner, L.flipAsk(all.flip), pays(all)], [1, null, [2, 3, 4]], '払う人を選ぶ画面で切り替えても、回す人はそのまま');
+  assert.deepEqual([L.flipAsk(L.changeFlip(all, { pay: 'pick' }).flip), pays(L.changeFlip(all, { pay: 'pick' }))], ['payers', [3]], '戻すと、選びかけのまま');
+  all = L.editFlip(all, { type: 'add' }).save; assert.deepEqual(L.beginFlip(all).flip.game.payers, [2, 3, 4, 5], '確定するときの参加者から作る');
+  assert.equal(L.changeFlip(s, { pay: 'x' }).flip.settings.pay, 'pick');
+  for (const patch of [{ base: 500 }, { limit: 30 }, { avg: 8 }, { spread: 90 }]) assert.deepEqual(pays(L.changeFlip(s, patch)), [3], '設定を変えても選びかけは残る');
+  assert.deepEqual(pays(L.editFight(s, { type: 'add', k: 'x4' }).save), [3]);
+});
+
+test('フリップ 払う人：前回の参加者のうち、今回の回す人以外で、今もいる人を最初から選んでおく', () => {
+  let s = flipRun(pay(F0({}, 5), 2, 4), '+5', 'stop');
+  s = L.clearFlip(s);
+  const from = (x, id) => pays(L.pickFlip(x, id));
+  assert.deepEqual([from(s, 1), from(s, 2), from(s, 3)], [[2, 4], [1, 4], [1, 2, 4]], '前回払った人が回す人になる場合も正しい');
+  const gone = L.editFlip(s, { type: 'remove', id: 4 }).save;
+  assert.deepEqual([from(gone, 1), from(gone, 3)], [[2], [1, 2]], '抜けた人は選ばない');
+  assert.deepEqual(from(L.editFlip(gone, { type: 'back', id: 4 }).save, 1), [2, 4]);
+  assert.deepEqual(from(L.undoFlip(s, s.flip.last.id), 1), [], '取り消したら、前回の記録もなくなる');
+  assert.deepEqual(from(L.resetFlip(s), 1), [2, 4], '収支のリセットでは消えない');
+  // 回す前に抜けた人は、払う人からも外す
+  let t = pay(L.pickFlip(s, 1), 3); assert.deepEqual(pays(t), [2, 3, 4]);
+  t = L.editFlip(t, { type: 'remove', id: 2 }).save; assert.deepEqual([t.flip.game.winner, pays(t), t.flip.game.payers], [1, [3, 4], [3, 4]]);
+  t = L.editFlip(t, { type: 'remove', id: 1 }).save; assert.deepEqual([t.flip.game.winner, pays(t), L.flipAsk(t.flip)], [null, [], 'winner'], '回す人が抜けたら、両方を選び直す');
+  t = L.pickFlip(t, 3); t = L.editFlip(t, { type: 'remove', id: 4 }).save; assert.deepEqual([pays(t), L.flipAsk(t.flip)], [[5], null], '2人になったら、残りの1人');
+});
+
+test('フリップ 払う人：払う人を選べなかった頃の保存データと、壊れたデータ', () => {
+  const strip = (s) => { const o = keep(s), F = o.flip; delete F.settings.pay; delete F.game.payers; delete F.game.all; for (const h of F.history) { delete h.ids; delete h.payers; delete h.all; } return o; };
+  const first = L.clearFlip(flipRun(F0({ pay: 'all' }, 4), '+5', 'stop')), on = flipRun(L.pickFlip(first, 2), '+3', 'x2');
+  let s = L.sanitize(strip(on));
+  assert.deepEqual([pays(s), s.flip.game.all, s.flip.game.P, s.flip.settings.pay], [[1, 3, 4], true, 6, 'pick'], '途中のゲームは、ほかの全員が払う人のまま');
+  assert.deepEqual(sums(flipTo(s, 'stop')), [1500 - 600, -500 + 1800, -1100, -1100]);
+  s = L.sanitize(strip(L.beginFlip(on))); assert.deepEqual(pays(s), [1, 3, 4]); assert.equal(L.commitFlip(s, s.flip.game.pending.id).outcome.cell, s.flip.game.pending.cell);
+  s = L.sanitize(strip(L.pickFlip(first, 2))); assert.deepEqual([L.flipAsk(s.flip), pays(s)], ['payers', []], '回す前なら、払う人を選ぶところから');
+  const done = strip(flipTo(on, 'stop')); s = L.sanitize(done);
+  assert.deepEqual([pays(s), s.flip.history, s.flip.game.finished], [[1, 3, 4], done.flip.history, done.flip.game.finished], '終わったゲームと古い履歴はそのまま');
+  assert.deepEqual(sums(L.undoFlip(s, s.flip.game.id)), [1500, -500, -500, -500]);
+  for (const v of [[], [2], [9], [1, 1], ['1'], 'x', null]) { const o = keep(on); o.flip.game.payers = v; const r = L.sanitize(o).flip; assert.equal(r.game.P, 0, JSON.stringify(v)); assert.deepEqual(r.people, on.flip.people); }
+  const o = keep(first); o.flip.history[0].ids = 'x'; o.flip.settings.pay = 3; const r = L.sanitize(o).flip; assert.deepEqual([r.history.length, 'ids' in r.history[0], r.settings.pay], [1, false, 'pick']);
 });
 
 test('フリップ：連チャンとレートとは独立していて、互いに影響しない', () => {

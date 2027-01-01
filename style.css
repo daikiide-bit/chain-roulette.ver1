@@ -607,13 +607,35 @@ select.field option, select.field optgroup { color: #fff; background: #070c1d; }
 .stage > * { grid-area: 1 / 1; }
 .fl-pick { z-index: 1; width: 100%; max-width: 420px; text-align: center; }
 .fl-pick p { margin-bottom: 8px; font-size: 16px; line-height: 20px; font-weight: 800; color: #ffe08a; text-shadow: 0 1px 3px #000; }
-.fl-pick > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.fl-pick.many > div { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.fl-pick button { min-width: 0; height: 64px; padding: 0 6px; border-radius: 12px; background: #11402c; border: 2px solid #4fbf85; box-shadow: 0 3px 10px rgba(0, 0, 0, .5); transition: transform .14s ease-out; }
-.fl-pick button:active { transform: scale(.95); }
-.fl-pick b { display: block; font-size: 17px; line-height: 24px; white-space: nowrap; overflow: hidden; }
-.fl-pick small { display: block; font-family: var(--num); font-size: 15px; line-height: 18px; color: #bfe8d0; font-variant-numeric: tabular-nums; }
-.fl-pick.many button { height: 48px; } .fl-pick.many b { font-size: 14px; line-height: 20px; } .fl-pick.many small { font-size: 13px; line-height: 15px; }
+#flPickList { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+#flPick.many #flPickList { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+#flPickList button { min-width: 0; height: 64px; padding: 0 6px; border-radius: 12px; background: #11402c; border: 2px solid #4fbf85; box-shadow: 0 3px 10px rgba(0, 0, 0, .5); transition: transform .14s ease-out; }
+#flPickList button:active { transform: scale(.95); }
+#flPickList b { display: block; font-size: 17px; line-height: 24px; white-space: nowrap; overflow: hidden; }
+#flPickList small { display: block; white-space: nowrap; font-family: var(--num); font-size: 15px; line-height: 18px; color: #bfe8d0; font-variant-numeric: tabular-nums; }
+.many #flPickList button { height: 48px; } .many #flPickList b { font-size: 14px; line-height: 20px; } .many #flPickList small { font-size: 13px; line-height: 15px; }
+/* 払う人：選ぶ・外す。選んだ人は、色とチェック印の両方で示す */
+#flPickList [aria-pressed] { border-color: #4a6b5c; background: #0b2519; box-shadow: none; }
+#flPickList [aria-pressed=true] { border-color: #ffe08a; background: #1b7049; box-shadow: 0 0 0 1px #ffe08a, 0 3px 10px rgba(0, 0, 0, .5); }
+.ck { display: inline-block; position: relative; width: 1.1em; height: 1.1em; margin-right: .35em; vertical-align: -.2em; border: 2px solid #7f9f90; border-radius: 50%; }      /* 数字が小さくなると、印も同じ割合で小さくなる */
+[aria-pressed=true] .ck { border-color: #ffe08a; background: #ffe08a; }
+[aria-pressed=true] .ck::after { content: ""; position: absolute; left: 50%; top: 42%; width: .28em; height: .55em; margin: -.38em 0 0 -.2em; border: solid #0b2519; border-width: 0 2.5px 2.5px 0; transform: rotate(45deg); }
+.fl-pay-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 38px; margin-top: 8px; padding-left: 12px; border-radius: 10px; background: rgba(4, 16, 11, .82); }
+.fl-pay-foot[hidden] { display: none; }
+.fl-pay-foot b { min-width: 0; font-size: 16px; color: #ffe08a; text-shadow: 0 1px 2px #000; white-space: nowrap; }
+.fl-pay-foot button { flex: none; min-width: 84px; height: 38px; padding: 0 14px; font-size: 15px; font-weight: 800; border: 2px solid #4fbf85; border-radius: 10px; background: #11402c; }
+.fl-pay-foot button[aria-pressed=true] { border-color: #ffe08a; color: #ffe08a; }
+/* 払う人のモード。回す前だけ、数字の代わりに出す */
+.fl-mode { display: flex; align-items: center; justify-content: center; gap: 12px; height: 72px; font-size: 15px; font-weight: 800; white-space: nowrap; }
+.fl-mode[hidden] { display: none; }
+.fl-mode .seg { width: 210px; }
+.fl-pay-seg { flex: none; } .fl-pay-seg button { min-width: 80px; padding: 0 8px; white-space: nowrap; }
+/* 回す人と払う人 */
+.fl-pair { height: 18px; }
+.fl-pair button { position: relative; display: block; width: 100%; height: 18px; font-size: 13px; line-height: 18px; font-weight: 700; text-align: center; color: #e8eefc; white-space: nowrap; overflow: hidden; }
+.fl-pair button:not(:disabled) { overflow: visible; } .fl-pair button:not(:disabled)::after { content: ""; position: absolute; inset: -8px 0 -16px; }      /* 見た目より広く押せるようにする */
+.fl-pair u { color: #ffe08a; text-underline-offset: 2px; }
+.fl-pair button:disabled { cursor: default; opacity: 1; }
 [data-view=flip] .picking .frame { opacity: .14; }
 /* 演出：硬貨、ぶつかる数字、盾、かけら */
 .c-hot { --fill: linear-gradient(180deg, #fffbe0 10%, #ffc23a 40%, #f0430a 55%, #ffb25a); --in: #4a0c00; --out: #ff8a2b; --aura: rgba(255, 90, 10, 1); }
@@ -638,9 +660,11 @@ select.field option, select.field optgroup { color: #fff; background: #070c1d; }
 .fl-table th, .fl-table td { height: 29px; padding: 0 6px; font-weight: 700; white-space: nowrap; text-align: left; border-top: 1px solid rgba(110, 130, 190, .22); }
 .fl-table th:first-child { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; } .fl-table th:not(:first-child), .fl-table td { text-align: right; font-family: var(--num); font-size: var(--n, 16px); font-variant-numeric: tabular-nums; }
 .fl-table thead th { position: sticky; top: 0; z-index: 1; height: 26px; font-family: var(--font) !important; font-size: 12px !important; font-weight: 400; color: var(--sub); background: #0d1530; border-top: 0; }
-.fl-table .up { color: #8df5b4; } .fl-table .down { color: #ff8490; } .fl-table .who th { color: #ffe08a; } .fl-table .gone th { color: var(--sub); font-weight: 400; }
+.fl-table .up { color: #8df5b4; } .fl-table .down { color: #ff8490; } .fl-table .who th { color: #ffe08a; } .fl-table .gone th, .fl-table .off th { color: var(--sub); font-weight: 400; }
+.tag { display: inline-block; margin-right: 6px; padding: 0 4px; font-family: var(--font); font-size: 11px; line-height: 17px; font-weight: 800; border-radius: 4px; color: #2b1700; background: #ffe08a; } .tag.pay { color: #fff; background: #a3324a; } .tag.none { visibility: hidden; }
 #historyModal .fl-table { margin-top: 0; background: #070c1d; } #historyModal .fl-table thead th { background: #070c1d; }
 .history .lose .r::before { background: #5d6a8b; } .history .lose .d { color: #cfd8ea; } .history .max .r::before { background: #ffe9a8; }
+.history .m.pair { grid-column: 1 / -1; } .m.pair i { display: inline-block; font-style: normal; }      /* 名前の途中で改行しない */
 .history .r.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 参加者 */
 #flipSettings .tune-stats dd { white-space: nowrap; } #flipSettings .tune-stats .wide { grid-column: 1 / -1; } #flipSettings .ends b { color: var(--gold); }
@@ -663,25 +687,28 @@ select.field option, select.field optgroup { color: #fff; background: #070c1d; }
 .confirm-card { width: 100%; max-width: 340px; padding: 22px 18px 18px; text-align: center; border-radius: 16px; background: #141f46; border: 2px solid #ff7f8c; }
 .confirm-card .res-title { white-space: pre-line; letter-spacing: 0; } .confirm-card #cBody { margin-top: 8px; font-size: 14px; color: #cfd8ea; overflow-wrap: anywhere; }
 .confirm-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 18px; } .confirm-btns .plain { min-height: 50px; margin: 0; font-size: 16px; }
+.confirm.tell .confirm-card { border-color: var(--gold); } .confirm.tell .confirm-btns { grid-template-columns: 1fr; } .confirm.tell #cBody { white-space: pre-line; font-size: 16px; line-height: 1.7; color: #fff; }
 .danger { color: #fff; border-color: #ff7f8c; background: #b3182e; }
 .asking .result[inert] { visibility: visible; }
-#rrFlip { min-height: 48px; margin-top: 18px; font-size: 16px; color: #bff7d4; border-color: #4fbf85; }
-#rateResult .res-tools { margin-top: 14px; }
-[data-view=flip] .frame { --size: min(100vw - 28px, var(--vh) - 376px, 470px); }
+.to-flip { min-height: 48px; margin-top: 18px; font-size: 16px; color: #bff7d4; border-color: #4fbf85; }
+#rateResult .res-tools, #result .res-tools { margin-top: 14px; }
+[data-view=flip] .frame { --size: min(100vw - 28px, var(--vh) - 394px, 470px); }
 @media (max-height: 600px) and (orientation: portrait) {
-  [data-view=flip] .frame { --size: min(100vw - 28px, var(--vh) - 324px); }
-  .fl-pick p { margin-bottom: 4px; } .fl-pick button { height: 56px; } .fl-pick.many button { height: 44px; } .fl-pick.many > div { gap: 6px; }
+  [data-view=flip] .frame { --size: min(100vw - 28px, var(--vh) - 342px); }
+  .fl-pick p { margin-bottom: 4px; } #flPickList button { height: 54px; } .many #flPickList button { height: 42px; } .fl-pay-foot, .fl-pay-foot button { height: 36px; } .fl-pay-foot { margin-top: 6px; } .fl-mode { height: 54px; } .fl-pick.many #flPickList { gap: 6px; }
   .fl-card { padding-block: 14px 12px; } .fl-card .res-tools { margin-top: 12px; } .fl-card .res-delta { font-size: 46px; height: 50px; } .fl-card .again { min-height: 50px; } .fl-card .fl-table { max-height: max(140px, var(--vh) - 336px); }
 }
 @media (min-height: 740px) and (orientation: portrait) {
-  [data-view=flip] .frame { --size: min(100vw - 24px, var(--vh) - 426px, 470px); }
+  [data-view=flip] .frame { --size: min(100vw - 24px, var(--vh) - 448px, 470px); }
+  .fl-mode { height: 98px; font-size: 17px; } .fl-mode .seg { width: 236px; } .fl-pair, .fl-pair button { height: 22px; line-height: 22px; font-size: 14px; }
 }
 @media (orientation: landscape) and (max-height: 560px) {
   [data-view=flip] .frame { --size: min(47vw, var(--vh) - 34px); }
+  .fl-mode { height: 56px; } .fl-mode .seg { width: 180px; }
   .topbar { gap: 4px; } .topbar .tool { padding: 0 4px; min-width: 40px; font-size: 13px; } .tabs button { padding: 0; font-size: 13px; letter-spacing: -.04em; }
   .fl-card { display: grid; max-width: 640px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 0 18px; padding: 12px 18px; }
   .fl-card .fl-table { grid-area: 1 / 2 / 3 / 3; max-height: calc(var(--vh) - 70px); margin: 0; align-self: center; } .fl-card .fl-foot { align-self: end; margin-top: 8px; } .fl-card .res-tools { margin-top: 12px; gap: 6px; } .fl-card .res-delta { font-size: 42px; height: 48px; }
-  #rrFlip { min-height: 42px; margin-top: 12px; } #rateResult .res-tools { margin-top: 10px; }
+  .to-flip { min-height: 42px; margin-top: 12px; } .res-go { display: grid; grid-template-columns: 1.7fr 1fr; gap: 12px; } .res-go .plain { min-height: 46px; margin: 0; } #rateResult .res-tools { margin-top: 10px; }
 }
 @media (orientation: landscape) and (max-height: 560px) and (max-width: 620px) {
   .topbar .tool { padding: 0 2px; min-width: 36px; font-size: 12px; } .tabs button { font-size: 12px; letter-spacing: -.07em; }
