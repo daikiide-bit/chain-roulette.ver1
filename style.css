@@ -54,7 +54,7 @@ dl > div { min-width: 0; }
 
 /* 連チャン／レート決定の切り替え */
 .hud-top .mode:only-child { margin: 0 auto; }
-[data-view=rate] .chain-only, [data-view=chain] .rate-only, [data-view=flip] .chain-only, [data-view=flip] .rate-only, [data-view=chain] .flip-only, [data-view=rate] .flip-only { display: none !important; }
+[data-view=rate] #autoRow, [data-view=rate] .chain-only, [data-view=chain] .rate-only, [data-view=flip] .chain-only, [data-view=flip] .rate-only, [data-view=chain] .flip-only, [data-view=rate] .flip-only { display: none !important; }
 [data-view=rate] { --frame-a: #f2fbff; --frame-b: #6fb3cf; --frame-c: #1c4a63; --glow: rgba(110, 200, 235, .5); }
 .bg-rate { background: radial-gradient(110% 75% at 50% 58%, #14566b 0%, #0a2740 48%, #050a16 100%); }
 [data-view=rate] .bg-rate { opacity: 1 !important; }
@@ -440,7 +440,9 @@ input[type=number] { width: 140px; height: 44px; padding: 0 12px; font-size: 18p
 .rate-bars .pinned { color: var(--gold); border-color: var(--gold); }
 .rate-bars .del { width: 36px; height: 44px; font-size: 20px; line-height: 1; color: var(--sub); }
 .rate-bars .del:disabled { opacity: .3; cursor: default; }
-select.field { text-align: left; }
+/* 端末ごとの選択欄の見た目（白い背景など）を使わず、ほかの欄とそろえる */
+select.field { padding-right: 30px; text-align: left; -webkit-appearance: none; appearance: none; background: #070c1d url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='%23b9c4e8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5l5 5 5-5'/%3E%3C/svg%3E") no-repeat right 11px center / 12px 8px; }
+select.field option, select.field optgroup { color: #fff; background: #070c1d; }
 .rate-add { display: flex; gap: 10px; margin-top: 8px; }
 .rate-add .field { flex: 1; height: 44px; }
 .rate-add .field::placeholder { font-weight: 400; color: #8391bd; }
@@ -600,17 +602,7 @@ select.field { text-align: left; }
 .fl-sub button { position: relative; flex: none; padding: 0 8px; font-size: 12px; line-height: 17px; font-weight: 700; color: #ffe08a; border: 1px solid rgba(243, 192, 75, .6); border-radius: 5px; }
 .fl-sub button::after { content: ""; position: absolute; inset: -14px -10px; }      /* 見た目より広く押せるようにする */
 [data-view=flip] .stats dt { display: flex; justify-content: center; white-space: nowrap; }
-[data-view=flip] .stats dt span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #flC.two { font-family: var(--font); font-size: 12px; line-height: 13px; height: 26px; white-space: pre; letter-spacing: -.02em; color: #ffe08a; }
-.fl-choice { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; outline: none; }
-.fl-choice .spin { display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden; padding: 0 6px; font-size: 22px; letter-spacing: .02em; white-space: nowrap; }
-.fl-choice .spin span { visibility: visible; }
-.fl-choice .spin b { max-width: 100%; font-family: var(--num); font-size: 25px; line-height: 27px; font-variant-numeric: tabular-nums; }
-.fl-choice .spin small { max-width: 100%; margin-top: 0; font-size: 12px; line-height: 14px; }
-.fl-choice .spin small:empty { display: none; }
-.fl-choice .spin:has(b + small:not(:empty)) span { font-size: 17px; line-height: 20px; }
-[data-view=flip] .fl-take:not(:disabled) { color: #00240f; background: linear-gradient(180deg, #d9ffe6, #4fe38a 46%, #18a957 54%, #7df0a8); box-shadow: 0 6px 0 #06502a, 0 10px 22px rgba(0, 0, 0, .55), inset 0 0 0 2px rgba(255, 255, 255, .5); }
-.fl-avg { height: 20px; margin-top: -4px; line-height: 16px; font-size: 13px; text-align: center; white-space: nowrap; color: #d6dff8; font-variant-numeric: tabular-nums; }
 /* 勝った人を選ぶ */
 .stage > * { grid-area: 1 / 1; }
 .fl-pick { z-index: 1; width: 100%; max-width: 420px; text-align: center; }
@@ -639,7 +631,7 @@ select.field { text-align: left; }
 .fl-calc { min-height: 20px; margin-top: 2px; font-size: 13px; line-height: 20px; color: var(--sub); white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
 .result[data-r=lose] .result-card { border-color: #8d9bbd; } [data-r=lose] .res-delta { color: #cfd8ea; }
 .result[data-r=max] .result-card { border-color: #fff6d8; box-shadow: 0 0 50px rgba(255, 244, 205, .5); } [data-r=max] .res-delta { color: #ffe08a; }
-.result[data-r=take] .result-card { border-color: #4fe38a; }
+.result[data-r=stop] .result-card, .result[data-r=take] .result-card { border-color: #4fe38a; }
 .fl-table { margin: 10px 0 14px; overflow-y: auto; -webkit-overflow-scrolling: touch; border-radius: 8px; background: rgba(6, 10, 26, .55); }
 .fl-card .fl-table { max-height: max(150px, var(--vh) - 372px); }
 .fl-table table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -651,7 +643,8 @@ select.field { text-align: left; }
 .history .lose .r::before { background: #5d6a8b; } .history .lose .d { color: #cfd8ea; } .history .max .r::before { background: #ffe9a8; }
 .history .r.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 参加者 */
-#flipSettings .tune-stats dd { white-space: nowrap; } #flipSettings .tune-stats small { display: block; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--sub); }
+#flipSettings .tune-stats dd { white-space: nowrap; } #flipSettings .tune-stats .wide { grid-column: 1 / -1; } #flipSettings .ends b { color: var(--gold); }
+#flItems .num { display: grid; grid-template-columns: 17px minmax(0, 1fr); }      /* 記号の幅が違っても、数字の欄をそろえる */ #flipSettings .tune-stats small { display: block; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--sub); }
 .fl-people { list-style: none; margin-top: 6px; }
 .fl-people li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(64px, auto) 44px; align-items: center; gap: 8px; height: 50px; }
 .fl-people .field { text-align: left; } .fl-people span { text-align: right; font-family: var(--num); font-size: 16px; font-variant-numeric: tabular-nums; }
@@ -675,17 +668,16 @@ select.field { text-align: left; }
 #rrFlip { min-height: 48px; margin-top: 18px; font-size: 16px; color: #bff7d4; border-color: #4fbf85; }
 #rateResult .res-tools { margin-top: 14px; }
 [data-view=flip] .frame { --size: min(100vw - 28px, var(--vh) - 376px, 470px); }
-[data-view=flip] .has-avg .frame { --size: min(100vw - 28px, var(--vh) - 394px, 470px); }
 @media (max-height: 600px) and (orientation: portrait) {
-  [data-view=flip] .frame { --size: min(100vw - 28px, var(--vh) - 324px); } [data-view=flip] .has-avg .frame { --size: min(100vw - 28px, var(--vh) - 342px); }
+  [data-view=flip] .frame { --size: min(100vw - 28px, var(--vh) - 324px); }
   .fl-pick p { margin-bottom: 4px; } .fl-pick button { height: 56px; } .fl-pick.many button { height: 44px; } .fl-pick.many > div { gap: 6px; }
   .fl-card { padding-block: 14px 12px; } .fl-card .res-tools { margin-top: 12px; } .fl-card .res-delta { font-size: 46px; height: 50px; } .fl-card .again { min-height: 50px; } .fl-card .fl-table { max-height: max(140px, var(--vh) - 336px); }
 }
 @media (min-height: 740px) and (orientation: portrait) {
-  [data-view=flip] .frame { --size: min(100vw - 24px, var(--vh) - 426px, 470px); } [data-view=flip] .has-avg .frame { --size: min(100vw - 24px, var(--vh) - 446px, 470px); }
+  [data-view=flip] .frame { --size: min(100vw - 24px, var(--vh) - 426px, 470px); }
 }
 @media (orientation: landscape) and (max-height: 560px) {
-  [data-view=flip] .frame, [data-view=flip] .has-avg .frame { --size: min(47vw, var(--vh) - 34px); }
+  [data-view=flip] .frame { --size: min(47vw, var(--vh) - 34px); }
   .topbar { gap: 4px; } .topbar .tool { padding: 0 4px; min-width: 40px; font-size: 13px; } .tabs button { padding: 0; font-size: 13px; letter-spacing: -.04em; }
   .fl-card { display: grid; max-width: 640px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 0 18px; padding: 12px 18px; }
   .fl-card .fl-table { grid-area: 1 / 2 / 3 / 3; max-height: calc(var(--vh) - 70px); margin: 0; align-self: center; } .fl-card .fl-foot { align-self: end; margin-top: 8px; } .fl-card .res-tools { margin-top: 12px; gap: 6px; } .fl-card .res-delta { font-size: 42px; height: 48px; }

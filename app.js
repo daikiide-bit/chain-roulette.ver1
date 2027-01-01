@@ -7,6 +7,7 @@
 
   /* アップデート履歴（新しい順）。更新したら、先頭に [日付, 見出し, 内容] を足す。見出しはホームに出るので12文字くらいまで */
   const UPDATES = [
+    ['2027/1/2', 'フリップをSTOP制に', ['「受け取る」ボタンをなくし、勝負盤のSTOPで終わる形に変更', '勝負盤の平均値・分散度・項目・出現率を設定で変更できる', '自動再スピンをフリップでも使える', 'SPINボタンに「今の期待値」を表示']],
     ['2027/1/1', 'フリップを追加', ['ポーカーのフリップで勝った人が回し、負けた人が点数を払うルーレット', '「受け取る」か「もう1回」を選びながら、獲得予定を増やす', '2〜10人の収支表、直前の1ゲームの取り消し', 'レートで決まった金額を、フリップの基準ポイントに使える']],
     ['2027/1/1', '報酬とレートの設定を変更', ['ルーレット前の報酬を、倍率ではなくポイントで入力する形に変更', 'レートの金額を最低額刻みに変更（最低100なら100、200、300…）', 'ホームにアップデート履歴を追加']],
     ['2027/1/1', 'ルーレット前の報酬を追加', ['報酬とルーレットを合わせた合計と期待値を表示', '報酬の扱いを「守る」「賭ける」から選択']],
@@ -273,15 +274,18 @@
   }
 
   // フリップのマス。足すマスは値が大きいほど明るい色
-  const FLIP_FACE = {
-    '+1': ['cRate0'], '+2': ['cRate1'], '+3': ['cRate2'], '+5': ['cRate3'], '+10': ['cRate3'], '+20': ['cRate4'],
-    x2: ['cDouble', '#3a1d00', '#ffeeb0'], x3: ['cRate5'], x5: ['cSuper'], lose: ['cLose'], reverse: ['cRev', '#fff', '#4c0008'], shield: ['cShield', '#04243f', '#e6f6ff'], hot: ['cHot', '#fff', '#5a1000'],
-  };
-  const FLIP_WORD = { lose: '没収', reverse: '逆払い', shield: '盾', hot: '激アツ' };
+  const FLIP_FACE = { stop: ['cStop', '#fff', '#00381d'], lose: ['cLose'], reverse: ['cRev', '#fff', '#4c0008'], shield: ['cShield', '#04243f', '#e6f6ff'], hot: ['cHot', '#fff', '#5a1000'] };
+  function flipColor(k) {
+    const n = Number(k.slice(1));
+    if (FLIP_FACE[k]) return FLIP_FACE[k];
+    if (k[0] === '+') return [`cRate${n < 3 ? n - 1 : n < 5 ? 2 : n < 15 ? 3 : 4}`];
+    return k[0] !== 'x' ? ['cZero'] : n === 2 ? ['cDouble', '#3a1d00', '#ffeeb0'] : n < 5 ? ['cRate5'] : ['cSuper'];
+  }
+  const FLIP_WORD = { stop: 'STOP', lose: '没収', reverse: '逆払い', shield: '盾', hot: '激アツ' };
   /** マス k の文字。足す・引くは、基準ポイントを掛けた実際の点数で書く */
   const flipText = (k, base) => FLIP_WORD[k] || (k[0] === '+' ? `+${fmt(k.slice(1) * base)}` : k[0] === '-' ? `−${fmt(k.slice(1) * base)}` : `${k[0] === 'x' ? '×' : '÷'}${k.slice(1)}`);
   function flipFace(k, base, shield) {
-    const c = L.flipCell(k, shield), label = flipText(c, base), [fill, ink, edge] = FLIP_FACE[k] || FLIP_FACE[c] || ['cZero'];
+    const c = L.flipCell(k, shield), label = flipText(c, base), [fill, ink, edge] = flipColor(k);
     return { label, slim: true, em: [...label].reduce((n, x) => n + (x === ',' ? 0.32 : /[0-9+]/.test(x) ? 0.62 : 1), 0), fill, ink: ink || '#fff', edge: edge || '#0a1024' };
   }
 
@@ -367,9 +371,9 @@
       mount(['rate', t.values, t.slices, t.w].join(), t.slices.map((i) => rateFace(t.values, i)), t.w);
     }
     /** フリップの盤 name を表示する。盾を持っているときは、盾のマスが別の効果に変わる */
-    function showFlip(name, base, shield) {
-      const t = L.flipTable(name);
-      mount(['flip', name, base, shield].join(), t.cells.map((k) => flipFace(k, base, shield)), t.w);
+    function showFlip(g, name) {
+      const t = L.flipTable(g, name), { base, shield } = g;
+      mount(['flip', name || g.wheel, base, shield, t.cells, t.w].join(), t.cells.map((k) => flipFace(k, base, shield)), t.w);
     }
     function mount(sig, list, w) {
       if (key !== sig) {
@@ -741,9 +745,9 @@
   const totalOf = (f) => f.delta + (f.reward || 0);
   /** 今の期待値：SPIN を押せるときだけ見せる。回転中と演出中は隠し、先に結果がわからないようにする */
   function renderHope() {
-    const g = save.game, on = view === 'chain' && phase === 'idle' && !g.finished && !g.pending;
+    const flip = view === 'flip', g = flip ? save.flip.game : save.game, on = (view === 'chain' || (flip && g.winner !== null)) && phase === 'idle' && !g.finished && !g.pending;
     $('hope').hidden = !on;
-    if (on) setNum('hope', `今の期待値 ${signed(points(L.outlook(g), g.base))}点`);
+    if (on) setNum('hope', `今の期待値 ${flip && flipOthers() > 1 ? '1人あたり ' : ''}${signed(points(flip ? L.flipOutlook(g) : L.outlook(g), g.base))}点`);
   }
   let shownMult = 1;
   function renderHud(g) {
@@ -875,7 +879,7 @@
       if (num) num.setAttribute('aria-label', on.numberLabel(x.name));
       pc.setAttribute('aria-label', `${x.name} の出現率（%）`);
       del.setAttribute('aria-label', `${x.name} を削除`);
-      del.disabled = few;
+      del.disabled = few || !!x.keep;
     }
     let rows = [];
     function render(list, force) {
@@ -890,7 +894,7 @@
         if (!li) {
           li = document.createElement('li');
           li.dataset.v = x.id;
-          li.innerHTML = (x.num === null ? x.label : `<span class="num">${on.prefix}<input class="field amt" type="text" inputmode="numeric" autocomplete="off"></span>`)
+          li.innerHTML = (x.num === null ? x.label : `<span class="num">${x.prefix || on.prefix}<input class="field amt" type="text" inputmode="numeric" autocomplete="off"></span>`)
             + `<div class="rate-bar"><i></i></div><button type="button" class="pin">${LOCK}</button>`
             + '<input class="field pc" type="text" inputmode="decimal" autocomplete="off"><span class="unit">%</span><button type="button" class="del">×</button>';
         }
@@ -911,7 +915,7 @@
       let ok = true;
       if (e.target.classList.contains('amt')) {
         // 並びが変わっても同じ行として扱えるように、先に新しい id を付けておく
-        const to = on.idOf(x);
+        const to = on.idOf(x, id);
         if (x !== null && to !== id) {
           if (to !== null && !rowOf(to)) li.dataset.v = to;
           if (!(ok = on.number(id, x))) li.dataset.v = id;
@@ -941,14 +945,14 @@
 
   /* ---------------- フリップの表示 ---------------- */
   const FLIP_NAME = { start: 'スタート盤', fight: '勝負盤', hot: '激アツ盤' };
-  const FLIP_END = { take: '受け取り', max: 'MAX', lose: '没収', reverse: '逆払い' };
+  const FLIP_END = { stop: 'STOP', take: '受け取り', max: 'MAX', lose: '没収', reverse: '逆払い' };
   const FLIP_THEME = ['none', 'fire', 'thunder', 'kiwami'];
   const SHIELD = '<svg viewBox="0 0 40 46" aria-hidden="true"><path d="M20 3 36 8.500v13.500c0 10-6.500 17-16 21-9.500-4-16-11-16-21V8.500Z"/></svg>';
   const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);      // 名前は自由に入力できるので、文字として表示する
   const times = (v) => `${(Math.round(v * 100) / 100).toLocaleString('ja-JP')}倍`;
   const flipWho = (g) => { const x = save.flip.people.find((y) => y.id === g.winner); return x ? x.name : ''; };
   const flipOthers = () => save.flip.people.filter((x) => !x.out).length - 1;
-  const showFlipWheel = (g) => wheel.showFlip(g.wheel, g.base, g.shield);
+  const showFlipWheel = (g) => wheel.showFlip(g);
 
   /** 計算の履歴を1つずつの文字にする。300 → +500 → ×2 の、矢印の間 */
   function flipParts(g) {
@@ -984,11 +988,11 @@
     $('flRepick').hidden = on || !!g.pending || picking;
     if (on) setCalc($('flSub'), g, n > 1 ? '1人あたり　' : '');
     else { $('flSub').textContent = picking ? '引き分けのときは回さず、フリップをやり直し' : `${flipWho(g)} が回します`; fit($('flSub')); }
-    const risk = L.flipRisk(g.wheel), guard = g.shield && risk > 0;
+    const risk = L.flipRisk(g), guard = g.shield && risk > 0;
     const cells = on
-      ? [['倍率', `${fmt(g.P)}倍`], [`<span>${esc(flipWho(g))}</span>の受け取り`, lost ? '—' : `+${fmt(g.P * g.base * n)}`], ['次に負ける確率', g.finished ? '—' : guard ? '盾で1回\n防げる' : pct(risk)]]
+      ? [['倍率', `${fmt(g.P)}倍`], [g.finished ? '受け取り' : 'STOPで受け取り', lost ? '—' : `+${fmt(g.P * g.base * n)}`], ['次に負ける確率', g.finished ? '—' : guard ? '盾で1回\n防げる' : pct(risk)]]
       : [['基準', fmt(g.base)], ['参加者', `${n + 1}人`], ['上限', `${g.limit}倍`]];
-    cells.forEach(([name, v], i) => { const id = 'fl' + 'ABC'[i]; $(id + 'Name').innerHTML = name; $(id).classList.toggle('two', v.includes('\n')); setNum(id, v); });
+    cells.forEach(([name, v], i) => { const id = 'fl' + 'ABC'[i]; $(id + 'Name').textContent = name; $(id).classList.toggle('two', v.includes('\n')); setNum(id, v); });
     $('app').classList.toggle('picking', picking);
     $('flPick').hidden = !picking;
     if (picking) {
@@ -1001,26 +1005,59 @@
   }
   const flipLabel = () => { const g = save.flip.game; return phase !== 'idle' ? '' : g.winner === null ? '勝った人を選ぶ' : `${FLIP_NAME[g.wheel]}を回す`; };
 
-  /** フリップのボタンと設定。ほかのルーレットを見ている間は、選ぶボタンを出さない */
+  /** フリップのボタンと設定 */
   function renderFlipChrome(flip) {
-    const F = save.flip, g = F.game, s = F.settings, n = flipOthers(), choose = flip && phase === 'idle' && L.flipChoosing(g), lock = L.flipOn(g), sum = g.P * g.base;
-    $('flChoice').hidden = !choose;
-    $('spin').hidden = choose;
+    const F = save.flip, g = F.game, s = F.settings, lock = L.flipOn(g);
     if (flip && g.winner === null) $('spin').disabled = true;
-    $('app').classList.toggle('has-avg', flip && s.showAvg);
-    $('flAvg').hidden = !s.showAvg;
-    $('flAvg').textContent = choose ? `続けた場合の平均 ${signed(Math.round(L.flipStats(g.limit).go(g.P, g.shield) * g.base))}` : '';
-    if (choose) { setNum('flTakeSum', `+${fmt(sum)}`); $('flTakeAll').textContent = n > 1 ? `${n}人から 計+${fmt(sum * n)}` : ''; fit($('flTakeAll')); }
     $('flLock').hidden = !lock;
     $('flipSettings').disabled = lock;
     if (document.activeElement !== $('flBase')) $('flBase').value = s.base;
     for (const b of $('flLimitSeg').children) b.setAttribute('aria-pressed', Number(b.dataset.v) === s.limit);
     slideTo($('flLimitSeg'));
-    $('flShowAvg').checked = s.showAvg;
-    const st = L.flipStats(s.limit);
-    $('flStStart').innerHTML = `${times(st.start)}<small>${fmt(Math.round(st.start * s.base))}ポイント</small>`;
-    $('flStUntil').innerHTML = `${st.until}倍まで<small>${fmt(st.until * s.base)}ポイントまで</small>`;
+    if (flip && !$('settingsModal').hidden) renderFlipTune(s);
     renderPeople();
+  }
+
+  /** 項目の名前。足す・引くは、基準ポイントの何倍かで書く */
+  const flipItem = (k) => flipText(k, 1).replace('+', '＋');
+  const FLIP_KIND = { '+': '足す', x: '掛ける', '-': '引く', '/': '割る' };
+  const FLIP_TINT = { stop: '#17b868', lose: '#5d6a8b', reverse: '#e8203a', shield: '#7cc8f5', hot: 'linear-gradient(180deg, #ff9a2e, #c92a00)', '-': '#6f7d9e', '/': '#6f7d9e' };
+  const flipTint = (k) => { const c = flipColor(k)[0]; return FLIP_TINT[k] || FLIP_TINT[k[0]] || (c === 'cSuper' ? RATE_RAINBOW : c === 'cDouble' ? '#f7b51d' : RATE_COLORS[Number(c.slice(5))][1]); };
+  const FLIP_CHIP = { stop: 'b-stop', lose: 'b-flose', reverse: 'b-reverse', shield: 'b-fshield', hot: 'b-fhot' };
+  let spreadTimer = 0;
+  /** 平均値・分散度・勝負盤の項目。quick はスライダーを動かしている間で、分散度の両端を調べ直さない */
+  function renderFlipTune(s, quick) {
+    const a = L.flipStats(s, quick), r = L.flipRange(s), avg = points(a.avg, s.base), stuck = r.max - r.min < 1e-6, n = a.odds.length, max = L.CONFIG.flip.item.max;
+    if (document.activeElement !== $('flAvg')) $('flAvg').value = avg;
+    $('flAvgRange').disabled = $('flAvg').disabled = stuck;
+    $('flAvgRange').value = stuck ? 500 : toPos(a.avg, r);
+    $('flAvgRange').setAttribute('aria-valuetext', `${signed(avg)}点、基準の${times(a.avg)}`);
+    $('flAvgTimes').textContent = `基準の${minus2(a.avg)}倍`;
+    $('flAvgMin').textContent = signed(points(r.min, s.base));
+    $('flAvgMax').textContent = signed(points(r.max, s.base));
+    $('flSpread').value = s.spread;
+    $('flSpreadOut').textContent = Math.round(s.spread);
+    clearTimeout(spreadTimer);
+    if (!quick) spreadTimer = setTimeout(() => { const ok = L.flipSpreads(s); $('flSpread').disabled = !ok; $('flStuck').hidden = ok; }, 280);      // 開く動きや操作の邪魔をしない
+    $('flTuneReset').disabled = s.avg === null && s.spread === 50 && !s.items && !s.pins.length;
+    $('flStPlus').textContent = pct(a.plus);
+    $('flStSd').innerHTML = `±${fmt(points(a.sd, s.base))}<small>基準の${minus2(a.sd)}倍</small>`;
+    $('flStHot').textContent = `${(a.hot * 100).toFixed(2)}%`;
+    $('flStMax').textContent = `${(a.max * 100).toFixed(2)}%`;
+    $('flStTop').innerHTML = `${fmt(s.base * s.limit)}<small>基準${fmt(s.base)} × 上限${s.limit}倍</small>`;
+    const p = (k) => a.odds.reduce((x, o) => x + (o.k === k ? o.p : 0), 0);
+    $('flRisk').textContent = `盾なしで負ける確率 ${pct(p('lose') + p('reverse'))}`;
+    $('flBar').innerHTML = a.odds.map((o) => `<i style="flex-grow:${o.p};background:${flipTint(o.k)}"></i>`).join('');
+    flipList.render(a.odds.map((o) => ({
+      id: o.k, num: FLIP_KIND[o.k[0]] ? o.k.slice(1) : null, prefix: flipItem(o.k)[0], name: flipItem(o.k), p: o.p, pinned: o.pinned, color: flipTint(o.k), keep: o.k === 'stop',
+      label: `<span class="chip ${FLIP_CHIP[o.k]}">${flipItem(o.k)}</span>`,
+    })));
+    $('flKinds').textContent = `${n}項目（最大${max}）`;
+    const groups = new Map();
+    for (const k of L.FLIP_ORDER) if (!a.odds.some((o) => o.k === k)) { const g = FLIP_KIND[k[0]] || '特別なマス'; groups.set(g, (groups.get(g) || '') + `<option value="${k}">${flipItem(k)}</option>`); }
+    const html = [...groups].map(([g, list]) => `<optgroup label="${g}">${list}</optgroup>`).join('');
+    if ($('flNew').dataset.sig !== html) { $('flNew').dataset.sig = html; $('flNew').innerHTML = html; }
+    $('flNew').disabled = $('flAddItem').disabled = n >= max;
   }
 
   function renderPeople() {
@@ -1057,7 +1094,7 @@
     const F = save.flip, g = F.game, f = g.finished, who = (F.people.find((x) => x.id === g.winner) || {}).name || (f.rows.find((r) => r[0] === g.winner) || [0, ''])[1];
     phase = 'result';
     $('flipResult').dataset.r = f.result;
-    $('flTitle').textContent = f.result === 'max' ? `MAX　上限${g.limit}倍に到達` : f.result === 'take' ? '受け取り' : f.result === 'lose' ? '没収　0点で終了' : '逆払い　全員に支払い';
+    $('flTitle').textContent = f.result === 'max' ? `MAX　上限${g.limit}倍に到達` : f.result === 'stop' ? 'STOP　獲得予定で確定' : f.result === 'take' ? '受け取り' : f.result === 'lose' ? '没収　0点で終了' : '逆払い　全員に支払い';
     $('flWho').textContent = `回した人（${who}）の増減`;
     $('flRows').innerHTML = f.rows.map(([id, name, d]) => { const x = F.people.find((y) => y.id === id), t = x ? x.sum : 0; return `<tr${id === g.winner ? ' class="who"' : ''}><th scope="row">${esc(x ? x.name : name)}</th><td class="${upDown(d)}">${signed(d)}</td><td>${signed(t)}</td></tr>`; }).join('')
       + F.people.filter((x) => x.sum !== 0 && !f.rows.some((r) => r[0] === x.id)).map((x) => `<tr class="gone"><th scope="row">${esc(x.name)}</th><td>—</td><td>${signed(x.sum)}</td></tr>`).join('');
@@ -2061,7 +2098,7 @@
       at(T + 0.6, () => { text.up(title); dim('#3a0a00', 0, 0.25); });
       // 盤を丸ごと裏返す。横に縮みきったところで激アツ盤に替える
       at(T + 0.66, () => { SFX.flip(0); motion($('frame'), [{ transform: 'none' }, { transform: 'scale(.02, 1.06)', offset: 0.75 }, { transform: 'scale(.02, 1.06)' }], 280, 'ease-in'); });
-      at(T + 0.87, () => { wheel.showFlip('hot', c.after.base, c.after.shield); SFX.flip(7); SFX.impact(0.5); motion($('frame'), [{ transform: 'scale(.02, 1.06)' }, { transform: 'scale(1.05)', offset: 0.7 }, { transform: 'none' }], 330, 'ease-out'); FX.ring(o.x, o.y, '#ffb25a', 420, 0.6, 22); });
+      at(T + 0.87, () => { wheel.showFlip(c.after); SFX.flip(7); SFX.impact(0.5); motion($('frame'), [{ transform: 'scale(.02, 1.06)' }, { transform: 'scale(1.05)', offset: 0.7 }, { transform: 'none' }], 330, 'ease-out'); FX.ring(o.x, o.y, '#ffb25a', 420, 0.6, 22); });
       at(T + 1.1, () => { SFX.chain(5); text.info('必ず1回回す', ['負けるマスなし', ...(c.after.shield ? ['盾は持ち越し'] : [])]); });
       return T + 2;
     },
@@ -2096,7 +2133,7 @@
       return EFFECTS.complete({ index: c.index, lines: ['MAX', `${fmt(g.P)}倍`], hud() { renderFlip(g); }, after: { mult: g.P, chain: 6, finished: { delta: f.delta } } }, at, during);
     },
 
-    /* ---- フリップ：受け取る。紙吹雪と、精算のカウントアップ ---- */
+    /* ---- フリップ：STOP。獲得予定で確定する。紙吹雪と、精算のカウントアップ ---- */
     flTake(c, at, during) {
       const g = c.after, f = g.finished, p = L.flipLevel(g.P), n = f.rows.length - 1, x = FX.W / 2, y = FX.H / 2, len = 0.7 + p * 0.2, cols = p ? [...GOLD, ...RAINBOW] : [...GREEN, ...GOLD];
       let title;
@@ -2104,7 +2141,7 @@
         dim('#00200f', 0.74, 0.15); SFX.win(p * 2); SFX.impact(0.35 + p * 0.2); vibrate(p ? [60, 40, 60, 40, 120] : 60); FX.flash('#5af09a', 0.35 + p * 0.1, 0.4);
         FX.ring(x, y, '#5af09a', 340 + p * 90, 0.7, 20 + p * 5); FX.confetti(90 + p * 60, cols); FX.burst({ x, y, n: 60 + p * 45, speed: 480 + p * 90, colors: cols, life: 1.2, size: 14 });
         if (p) { FX.rays(x, y, p > 1 ? GOLD : GREEN, 1.4 + p * 0.3, 0.14 + p * 0.03); FX.shake(p * 4); }
-        title = text.title(['受け取る', '+0'], 'c-green', [15, moneySize(f.delta)]);
+        title = text.title(['STOP', '+0'], 'c-green', [15, moneySize(f.delta)]);
       });
       countUp(during, 0.25, len, () => title, 1, f.delta);
       at(0.25 + len, () => { SFX.coin(4); if (p) SFX.fanfare(p * 2); if (n > 1) text.info(`1人から${fmt(f.pay)} × ${n}人`); });
@@ -2527,9 +2564,10 @@
     enter();
     return phase === 'idle' && flipNow() === was;
   }
-  /** 勝った人を選んだあとの1回、もう1回、激アツ盤。抽選と保存を先に済ませてから回す */
+  /** スタート盤・勝負盤・激アツ盤のどれでも同じ。抽選と保存を先に済ませてから回す */
   function spinFlip() {
     if (phase !== 'idle' || modalOpen() || performance.now() < readyAt || !sameFlip()) return;
+    stopAuto();
     const next = L.beginFlip(save, takeForced());
     if (next === save) return;
     save = next;
@@ -2541,7 +2579,7 @@
     phase = 'spinning';
     text.clear();
     renderAll();
-    rotate(p, L.flipTable(p.wheel).w, () => settleFlip(p.id), L.flipLevel(g.P));
+    rotate(p, L.flipTable(g, p.wheel).w, () => settleFlip(p.id), L.flipLevel(g.P));
   }
   async function settleFlip(spinId) {
     if (adoptDisk()) { const p = save.flip.game.pending; if (!p || p.id !== spinId) return enter(); }
@@ -2554,33 +2592,22 @@
     await playFlip(r.outcome);
     endFlip(r.outcome.before.wheel);
   }
-  /** 受け取る。時間の制限はない */
-  async function takeFlip() {
-    if (view !== 'flip' || phase !== 'idle' || modalOpen() || performance.now() < readyAt || !sameFlip()) return;
-    const before = save.flip.game, next = L.takeFlip(save, before.id);
-    if (next === save) return;
-    save = next;
-    persist();
-    phase = 'effect';
-    renderChrome();
-    await playFlip({ cell: 'take', index: -1, before, after: save.flip.game });
-    endFlip();
-  }
   function endFlip(was) {
     const g = save.flip.game;
     if (g.finished) { showFlipResult(); return; }
     phase = 'idle';
-    if (was && was !== g.wheel && g.wheel !== 'hot') motion($('frame'), [{ opacity: 0, transform: 'scale(.9)' }, { opacity: 1, transform: 'none' }], 260);      // 別の盤に替わった
-    readyAt = performance.now() + 350;      // 演出を飛ばす連打で、そのまま選んでしまわないように
+    if (was !== g.wheel && g.wheel !== 'hot') motion($('frame'), [{ opacity: 0, transform: 'scale(.9)' }, { opacity: 1, transform: 'none' }], 260);      // 別の盤に替わった
+    readyAt = performance.now() + 350;      // 演出を飛ばす連打で、そのまま次を回してしまわないように
     wheel.set(g.rotation);
     renderAll();
-    if (!modalOpen() && [document.body, $('skip'), $('spin'), $('flGo'), $('flTake')].includes(document.activeElement)) (L.flipChoosing(g) ? $('flChoice') : $('spin')).focus({ preventScroll: true });
-    if (L.flipChoosing(g)) $('live').textContent = `獲得予定 ${fmt(g.P * g.base)}。${g.shield ? '盾あり。' : ''}受け取るか、もう1回か`;
+    if (!modalOpen() && [document.body, $('skip'), $('spin')].includes(document.activeElement)) $('spin').focus({ preventScroll: true });
+    $('live').textContent = `獲得予定 ${fmt(g.P * g.base)}。${g.shield ? '盾あり。' : ''}次は${FLIP_NAME[g.wheel]}`;
+    armAuto();
   }
   /** マスに合った演出を選ぶ。上限に達したときは、計算の演出のあとに MAX を出す */
   async function playFlip(o) {
     const s = o.step || {}, go = (name, lead) => play(name, Object.assign({ finish() { renderFlip(o.after); } }, o), lead);
-    if (o.cell === 'take') return go('flTake');
+    if (s.end === 'stop') return go('flTake');
     if (s.end === 'lose') return go('flLose');
     if (s.end === 'reverse') return go('flReverse');
     if (s.guard) return go('flGuard');
@@ -2718,13 +2745,29 @@
     text.callout('もう一回!', save.game.mode === 'super' ? 'c-super' : save.game.mode === 'kakuhen' ? 'c-kakuhen' : 'c-gold');
     armAuto();
   }
+  /* 2つのタブが同時に自動で回すと、抽選が2回になる。先に名乗り、少し待っても自分のままなら回す */
+  const TURN_KEY = `${STORE_KEY}.turn`;
+  function claim(id) { try { localStorage.setItem(TURN_KEY, id); } catch (e) { /* 保存できない環境では、1つのタブだけで動く */ } }
+  function claimed(id) {
+    try {
+      if (localStorage.getItem(TURN_KEY) !== id) return !stored;
+      localStorage.removeItem(TURN_KEY);
+    } catch (e) { /* 同上 */ }
+    return true;
+  }
   function armAuto() {
     stopAuto();
-    if (!save.settings.auto || phase !== 'idle' || view !== 'chain' || !save.game.chain) return;
-    let t = 0;
+    // 1回目は必ず自分で回す。フリップでは、回す人を選ぶ前と次のゲームには進まない
+    if (!save.settings.auto || phase !== 'idle' || !(view === 'chain' ? save.game.chain : view === 'flip' && save.flip.game.P)) return;
+    let t = 0, mine = null;
     autoTask = addTask((dt) => {
-      if (modalOpen()) { t = 0; return; }      // 設定や履歴を見ている間は待つ
-      if ((t += dt) >= 0.8) { stopAuto(); if (save.settings.auto) startSpin(); }
+      if (modalOpen()) { t = 0; mine = null; return; }      // 設定や履歴を見ている間は待つ
+      t += dt;
+      if (view === 'flip' && t >= 0.7 && !mine) { mine = `${Math.random()}`; claim(mine); }
+      if (t < 0.8) return;
+      if (mine && !claimed(mine)) { t = 0; mine = null; return; }
+      stopAuto();
+      if (save.settings.auto) startSpin();
     });
   }
 
@@ -2749,9 +2792,9 @@
       renderAll();
       if (f.finished) showFlipResult();
       else if (f.pending) runFlip();
+      else armAuto();
       return;
     }
-    $('spin').hidden = false;
     wheel.show(g);
     wheel.set(g.rotation);
     shownMult = g.mult;
@@ -2837,6 +2880,7 @@
     if (APP) history.pushState({ modal: 1 }, '');      // アプリとして開いているときは「戻る」で閉じられるようにする
     if (m === $('historyModal')) { renderRateHistory(); renderFlipHistory(); renderRecords(); renderHistory(); disarmReset(); }
     if (m === $('helpModal')) { $('helpSpins').textContent = L.CONFIG.kakuhenSpins; $('helpSplit').textContent = pct(save.game.split[0] / 1000); $('helpLimit').textContent = save.game.limit; $('helpReward').textContent = save.settings.bonus ? `${fmt(save.settings.bonus)}ポイント・「${save.settings.hold === 'bet' ? '賭ける' : '守る'}」` : '0（ルーレットだけ）'; renderShows(); renderFlipHelp(); }
+    if (m === $('settingsModal') && view === 'flip') { $('flFightMsg').textContent = $('flMsg').textContent = ''; renderFlipTune(save.flip.settings); }
     m.firstElementChild.scrollTop = m === $('helpModal') && view === 'flip' ? $('helpFlip').offsetTop - 62 : 0;      // フリップの画面では、フリップの説明から見せる
     updateInert();
     m.querySelector('.close').focus({ preventScroll: true });
@@ -2850,17 +2894,17 @@
   }
   /** 遊び方：フリップの各盤の確率と平均を、設定データから計算して並べる */
   function renderFlipHelp() {
-    const s = save.flip.settings, st = L.flipStats(s.limit);
-    $('helpGuard').textContent = flipText(L.CONFIG.flip.again, 1).replace('+', '＋') + '（基準の倍数）';
+    const s = save.flip.settings, st = L.flipStats(s), add = (m, k, p) => m.set(k, (m.get(k) || 0) + p);
+    $('helpGuard').textContent = flipItem(L.CONFIG.flip.again) + '（基準の倍数）';
     $('helpFlipLimit').textContent = s.limit;
-    $('helpFlipAvg').textContent = `基準の${times(st.start)}`;
-    $('helpFlipUntil').textContent = `${st.until}倍`;
-    $('helpFlipRisk').textContent = pct(L.flipRisk('fight'));
+    $('helpFlipAvg').textContent = `${signed(points(st.avg, s.base))}点（基準の${minus2(st.avg)}倍）`;
+    $('helpFlipPlus').textContent = pct(st.plus);
+    $('helpFlipRisk').textContent = pct(st.odds.reduce((x, o) => x + (o.k === 'lose' || o.k === 'reverse' ? o.p : 0), 0));
     $('helpFlipOdds').innerHTML = Object.keys(FLIP_NAME).map((k) => {
-      const t = L.flipTable(k), odds = new Map();
-      t.cells.forEach((c, i) => odds.set(c, (odds.get(c) || 0) + t.w[i]));
-      const all = t.w.reduce((a, b) => a + b, 0);
-      return `<div class="fl-odds"><b>${FLIP_NAME[k]}</b><p>${[...odds].map(([c, w]) => `<span>${flipText(c, 1).replace('+', '＋')}<i>${pct(w / all)}</i></span>`).join('')}</p></div>`;
+      const odds = new Map();
+      if (k === 'fight') for (const o of st.odds) add(odds, o.k, o.p);
+      else { const t = L.flipTable(save.flip.game, k), all = t.w.reduce((x, y) => x + y, 0); t.cells.forEach((c, i) => add(odds, c, t.w[i] / all)); }
+      return `<div class="fl-odds"><b>${FLIP_NAME[k]}</b><p>${[...odds].map(([c, p]) => `<span>${flipItem(c)}<i>${pct(p)}</i></span>`).join('')}</p></div>`;
     }).join('') + '<p class="note">＋と−の数字は、基準ポイントの何倍かです。盤には、基準を掛けた実際の点数が出ます。</p>';
   }
   function closeModals() {
@@ -3049,9 +3093,11 @@
   };
   function changeFlip(patch, said) {
     adoptIfIdle();
-    save = L.changeFlip(save, patch);
+    $('flFightMsg').textContent = '';
+    const now = L.changeFlip(save, patch), locked = now === save;      // 別のタブでゲームが始まっていた
+    save = now;
     showFlipChange();
-    toast(said || '保存しました');
+    toast(locked ? FIGHT_ERRORS.locked() : said || '保存しました');
   }
   function showFlipChange() {
     persist();
@@ -3067,11 +3113,48 @@
     toast(said);
     return true;
   }
+  /* ---- 勝負盤の調整 ---- */
+  const FIGHT_ERRORS = {
+    mult: (k) => `${flipItem(k)[0]}の数字は ${{ '+': `1〜${L.CONFIG.flip.item.plus}`, '-': `1〜${L.CONFIG.flip.item.minus}`, x: `${L.CONFIG.flip.item.multMin}〜${L.CONFIG.flip.item.multMax}`, '/': L.CONFIG.flip.item.over.join('か') }[k[0]]} の整数で入力してください`,
+    duplicate: () => '同じ項目がすでにあります',
+    full: () => `項目は${L.CONFIG.flip.item.max}種類までです`,
+    few: () => '項目は2つ以上必要です',
+    stop: () => 'STOPは削除できません',
+    locked: () => 'ゲームの途中は変更できません',
+    chance: (k) => { const low = (x) => L.flipLeast(x) / 10, rest = L.flipStats(save.flip.settings).odds.reduce((a, o) => a + (o.k === k ? 0 : low(o.k)), 0); return `${flipItem(k)} の出現率は ${low(k)}〜${(100 - rest).toFixed(1)} の数字で入力してください`; },
+  };
+  function editFight(op) {
+    adoptIfIdle();
+    const r = L.editFight(save, op);
+    save = r.save;
+    showFlipChange();
+    $('flFightMsg').textContent = r.error && FIGHT_ERRORS[r.error] ? FIGHT_ERRORS[r.error](op.k) : '';
+    if (!r.error) toast(editSaid(op, flipItem));
+    return !r.error;
+  }
+  const flipList = itemList($('flItems'), {
+    prefix: '',
+    numberLabel: (name) => `${name} の数字`,
+    idOf: (x, id) => (L.flipCan(id[0] + x) ? id[0] + x : null),
+    number: (id, x) => editFight({ type: 'mult', k: id, to: x }),
+    chance: (id, percent) => editFight({ type: 'chance', k: id, percent }),
+    pin: (id, on) => editFight({ type: 'pin', k: id, on }),
+    remove: (id) => editFight({ type: 'remove', k: id }),
+  });
+  $('flAddItem').addEventListener('click', () => editFight({ type: 'add', k: $('flNew').value }));
+  const draftFlip = (patch) => renderFlipTune(L.flipSettings(save.flip.settings, patch), true);
+  const flipAvg = () => toAvg(Number($('flAvgRange').value), L.flipRange(save.flip.settings));
+  live('flAvgRange', () => draftFlip({ avg: flipAvg() }), () => changeFlip({ avg: flipAvg() }));
+  live('flSpread', () => draftFlip({ spread: Number($('flSpread').value) }), () => changeFlip({ spread: Number($('flSpread').value) }));
+  $('flAvg').addEventListener('change', () => {
+    if ($('flAvg').value !== '') changeFlip({ avg: Number($('flAvg').value) / save.flip.settings.base });
+    $('flAvg').value = points(L.flipStats(save.flip.settings).avg, save.flip.settings.base);
+  });
+  $('flAvg').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('flAvg').blur(); });
+  $('flTuneReset').addEventListener('click', () => changeFlip({ avg: null, spread: 50, items: null }, '標準の配分に戻しました'));
   $('tabFlip').addEventListener('click', () => setView('flip'));
   $('flPickList').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) pickWinner(Number(b.dataset.id)); });
   $('flRepick').addEventListener('click', () => pickWinner(null));
-  $('flGo').addEventListener('click', startSpin);
-  $('flTake').addEventListener('click', takeFlip);
   $('flipAgain').addEventListener('click', flipAgain);
   $('flUndo').addEventListener('click', askUndo);
   $('flUndo2').addEventListener('click', askUndo);
@@ -3080,7 +3163,6 @@
   $('cYes').addEventListener('click', () => answer(true));
   $('flLimitSeg').innerHTML = L.CONFIG.flip.limits.map((n) => `<button type="button" data-v="${n}">${n}倍</button>`).join('');
   $('flLimitSeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) changeFlip({ limit: Number(v) }); });
-  $('flShowAvg').addEventListener('change', () => changeFlip({ showAvg: $('flShowAvg').checked }));
   $('flBase').addEventListener('change', () => {
     const v = L.clampBase($('flBase').value === '' ? NaN : $('flBase').value);
     if (v !== null) changeFlip({ base: v });
@@ -3227,7 +3309,7 @@
   window.addEventListener('resize', () => { FX.resize(); if (stage) stage.again(); for (const id of ['total', 'points', 'pointsOf', 'hope', 'resTitle', 'resReward', 'resRoulette', 'resSum', 'resDelta', 'resTotal', 'rateLo', 'rateMean', 'rateHi', 'rrValue']) fit($(id));
     fit($('rateNow').parentNode);
     if (view === 'flip') {
-      for (const id of ['flA', 'flB', 'flC', 'flTakeSum', 'flTakeAll', 'flTitle', 'flDelta', 'flPay']) fit($(id));
+      for (const id of ['flA', 'flB', 'flC', 'flTitle', 'flDelta', 'flPay']) fit($(id));
       fit($('flNow').parentNode);
       if (save.flip.game.P) { if (phase === 'idle') setCalc($('flSub'), save.flip.game, flipOthers() > 1 ? '1人あたり　' : ''); if (phase === 'result') setCalc($('flCalc'), save.flip.game); }
     }
@@ -3336,13 +3418,14 @@
     const withGame = (g) => Object.assign({}, save, { flip: Object.assign({}, save.flip, { game: g }) });
     const applyFlip = () => {
       if (phase !== 'idle' || view !== 'flip') return;
+      stopAuto();
       const P = Math.min(Number($('dP').value), save.flip.settings.limit - 1);
       save = withGame(Object.assign(flipAt(P, $('dShield').value, $('dWheel').value), { base: save.flip.settings.base, limit: save.flip.settings.limit }));
       persist();
       renderAll();
     };
     for (const id of ['dP', 'dShield', 'dWheel']) $(id).addEventListener('change', applyFlip);
-    // [表示名, 獲得予定, 盾, 盤, 止まるマス（take は受け取る）]
+    // [表示名, 獲得予定, 盾, 盤, 止まるマス]
     const FLIPS = [
       ...['+1', '+2', '+3', '+5'].map((k) => [`スタート ${k}`, 0, 0, 'start', k]),
       ...['+1', '+2', '+3', '+5', '-2', '/2', 'x2', 'x3', 'x5'].map((k) => [`${k.replace('x', '×').replace('/', '÷').replace('-', '−')}`, 8, 0, 'fight', k]),
@@ -3351,22 +3434,21 @@
       ['激アツ', 8, 0, 'fight', 'hot'], ['激アツ（盾あり）', 8, 1, 'fight', 'hot'], ...['+10', '+20', 'x2', 'x3', 'x5'].map((k) => [`激アツ盤 ${k.replace('x', '×')}`, 8, 0, 'hot', k]),
       ['10倍突破', 8, 0, 'fight', '+3'], ['30倍突破', 15, 0, 'fight', 'x2'], ['50倍突破', 20, 0, 'fight', 'x3'],
       ['没収 8倍', 8, 0, 'fight', 'lose'], ['没収 50倍', 50, 0, 'fight', 'lose'], ['逆払い 2倍', 2, 0, 'fight', 'reverse'], ['逆払い 50倍', 50, 0, 'fight', 'reverse'],
-      ['MAX', 50, 0, 'fight', 'x5'], ['受け取る 3倍', 3, 0, 'fight', 'take'], ['受け取る 12倍', 12, 0, 'fight', 'take'], ['受け取る 60倍', 60, 0, 'fight', 'take'],
+      ['MAX', 50, 0, 'fight', 'x5'], ['STOP 3倍', 3, 0, 'fight', 'stop'], ['STOP 12倍（盾あり）', 12, 1, 'fight', 'stop'], ['STOP 60倍', 60, 0, 'fight', 'stop'],
     ];
     FLIPS.forEach(([name, P, shield, w, cell]) => {
       const b = document.createElement('button');
       b.type = 'button'; b.textContent = name; b.dataset.flip = '1';
       b.addEventListener('click', async () => {
         if (phase !== 'idle' || view !== 'flip') return;
+        stopAuto();
         // 保存データには触れず、仮のゲームで再生する
-        const real = save, g = Object.assign(flipAt(P, shield, w), { limit: 100 }), index = L.flipTable(g.wheel).cells.indexOf(cell);
-        let o;
-        if (cell === 'take') o = { cell, index, before: g, after: L.takeFlip(withGame(g), g.id).flip.game };
-        else { const a = L.beginFlip(withGame(g), index); o = L.commitFlip(a, a.flip.game.pending.id).outcome; }
+        const real = save, g = Object.assign(flipAt(P, shield, w), { limit: 100, table: L.newSave().flip.game.table }), index = L.flipTable(g).cells.indexOf(cell);
+        const a = L.beginFlip(withGame(g), index), o = L.commitFlip(a, a.flip.game.pending.id).outcome;
         phase = 'effect';
         root.querySelector('details').open = false;
         renderFlip(g); showFlipWheel(g); renderChrome();
-        if (index >= 0) wheel.set(L.stopAngle(index, 0.12, L.flipTable(g.wheel).w));
+        wheel.set(L.stopAngle(index, 0.12, L.flipTable(g).w));
         await playFlip(o);
         save = real;
         phase = 'idle';
@@ -3378,7 +3460,7 @@
 
     let nextKey = '';
     renderDebug = () => {
-      const g = save.game, off = phase !== 'idle', rate = view === 'rate', flip = view === 'flip', t = save.rate.table, f = L.flipTable(save.flip.game.wheel), key = flip ? `flip${save.flip.game.wheel}${save.flip.game.base}` : rate ? `rate${t.values}|${t.slices}` : L.wheelKey(g) + L.tableOf(g).cells;
+      const g = save.game, off = phase !== 'idle', rate = view === 'rate', flip = view === 'flip', t = save.rate.table, f = L.flipTable(save.flip.game), key = flip ? `flip${save.flip.game.wheel}${save.flip.game.base}${f.cells}` : rate ? `rate${t.values}|${t.slices}` : L.wheelKey(g) + L.tableOf(g).cells;
       $('dMode').value = g.mode;
       $('dLeft').value = g.left || 3;
       if ($('dChain').options.length !== g.limit) $('dChain').innerHTML = Array.from({ length: g.limit }, (_, i) => `<option>${i}</option>`).join('');

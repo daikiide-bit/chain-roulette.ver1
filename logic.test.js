@@ -1040,9 +1040,9 @@ for (const hold of ['keep', 'bet']) test(`100万ゲーム（${hold}）：無作�
 
 /* ---------------- フリップ ---------------- */
 const F0 = (set, n) => { let s = L.newSave(); for (let i = 2; i < (n || 2); i++) s = L.editFlip(s, { type: 'add' }).save; return L.pickFlip(L.changeFlip(s, set || {}), 1); };
-const at = (key, k) => L.flipTable(key).cells.indexOf(k);
+const boardOf = (s, key) => L.flipTable(s.flip.game, key);
 /** 今の盤で、マス k に止める */
-function flipTo(s, k) { const g = s.flip.game, i = at(g.wheel, k); assert.notEqual(i, -1, `${g.wheel} に ${k} がない`); const a = L.beginFlip(s, i); return L.commitFlip(a, a.flip.game.pending.id).save; }
+function flipTo(s, k) { const g = s.flip.game, i = boardOf(s).cells.indexOf(k); assert.notEqual(i, -1, `${g.wheel} に ${k} がない`); const a = L.beginFlip(s, i); return L.commitFlip(a, a.flip.game.pending.id).save; }
 const flipRun = (s, ...list) => list.reduce(flipTo, s);
 /** 途中の状態を直接作る */
 const flipAt = (s, P, shield, wheel) => Object.assign({}, s, { flip: Object.assign({}, s.flip, { game: Object.assign({}, s.flip.game, { P, shield: !!shield, wheel: wheel || 'fight', steps: [{ k: '+1', P, shield: !!shield, guard: null, edge: null }] }) }) });
@@ -1050,32 +1050,124 @@ const sums = (s) => s.flip.people.map((x) => x.sum);
 const keep = (s) => JSON.parse(JSON.stringify(s));
 const reload = (s) => { const t = L.sanitize(keep(s)); assert.deepEqual(t, s, '再読込で変わらない'); return t; };
 
-test('フリップ：3つの盤の配分と並びが仕様どおり。幅が確率と一致し、スタート盤は同じ項目が隣り合わない', () => {
+const FC = L.CONFIG.flip, fset = (o) => Object.assign({}, FC.defaults, o);
+const ring = (t) => t.cells.every((k, i) => k !== t.cells[(i + 1) % t.cells.length]);
+
+test('フリップ：3つの盤の配分が仕様どおり。勝負盤は20マスで、同じ項目が隣り合わない', () => {
   const want = {
     start: { '+1': 35, '+2': 30, '+3': 20, '+5': 15 }, hot: { x2: 40, x3: 20, x5: 10, '+10': 20, '+20': 10 },
-    fight: { lose: 22, '+2': 12, x2: 10, '/2': 6, '+5': 10, x3: 3, '-2': 5, '+3': 12, shield: 3, '+1': 8, x5: 2, reverse: 5, hot: 2 },
-  };
+    fight: { stop: 22, '+1': 7, '+2': 10, '+3': 10, '+5': 8, x2: 10, x3: 3, x5: 2, '-2': 4, '/2': 4, shield: 3, hot: 2, lose: 10, reverse: 5 },
+  }, s = L.newSave();
   for (const key of Object.keys(want)) {
-    const t = L.flipTable(key);
+    const t = boardOf(s, key);
     assert.equal(t.w.reduce((a, b) => a + b), FULL, key);
+    assert.equal(Object.values(want[key]).reduce((a, b) => a + b), 100);
     assert.deepEqual([...new Set(t.cells)].sort(), Object.keys(want[key]).sort());
     for (const k in want[key]) assert.ok(Math.abs(share(t, k) * 100 - want[key][k]) < 1e-9, `${key} ${k}`);
-    if (key !== 'fight') assert.ok(t.cells.every((k, i) => k !== t.cells[(i + 1) % t.cells.length]), key);
+    assert.ok(ring(t), key);
   }
-  assert.deepEqual(L.flipTable('fight').cells, 'lose +2 x2 /2 +5 x3 -2 +3 shield lose +1 x5 reverse +2 x2 +3 hot +5'.split(' '));
-  assert.deepEqual(L.flipTable('fight').w.map((w) => (w / FULL) * 100), [11, 6, 5, 6, 5, 3, 5, 6, 3, 11, 8, 2, 5, 6, 5, 6, 2, 5]);
-  assert.equal(L.flipTable('start').cells.length, 8);
-  assert.equal(L.flipRisk('fight'), 0.27); assert.equal(L.flipRisk('hot'), 0);
+  const t = boardOf(s, 'fight'), n = (k) => t.cells.filter((x) => x === k).length;
+  assert.deepEqual([t.cells.length, ...Object.keys(want.fight).map(n)], [20, 3, 1, 2, 2, 1, 2, 1, 1, 1, 1, 1, 1, 2, 1]);
+  const risk = (wheel) => L.flipRisk(Object.assign({}, s.flip.game, { wheel }));
+  assert.deepEqual([risk('start'), risk('fight'), risk('hot')], [0, 0.15, 0]);
 });
 
-test('フリップ：平均の計算が、上限30・50・100倍の仕様の値と一致する', () => {
-  for (const [limit, start, until] of [[30, 4.852, 10], [50, 5.218, 13], [100, 5.618, 20]]) {
-    const s = L.flipStats(limit);
-    near(s.start, start, 0.001); assert.equal(s.until, until);
-    for (let P = 1; P < limit; P++) assert.equal(s.go(P, false) > P, P <= until, `上限${limit} P${P}`);
+test('フリップ：標準の配分の平均・標準偏差・確率と、途中の期待値が仕様の値と一致する', () => {
+  for (const [limit, avg, sd, plus, max] of [[30, 4.755, 9.234, 63.8, 7.04], [50, 5.137, 12.065, 62.7, 3.8], [100, 5.619, 16.844, 61.9, 1.65]]) {
+    const r = L.flipStats(fset({ limit }));
+    near(r.avg, avg, 0.001); near(r.sd, sd, 0.001); near(r.plus * 100, plus, 0.05); near(r.max * 100, max, 0.01);
   }
-  const s = L.flipStats(100);
-  for (const [P, sh, v] of [[10, false, 11.543], [20, false, 20.133], [21, false, 20.956], [10, true, 27.048]]) near(s.go(P, sh), v, 0.001);
+  const g = L.newSave().flip.game, look = (wheel, P, shield) => L.flipOutlook(Object.assign({}, g, { wheel, P, shield }));
+  for (const [P, sh, v] of [[10, false, 13.1], [10, true, 22.271], [20, false, 22.191], [20, true, 34.833]]) near(look('fight', P, sh), v, 0.001);
+  near(look('start', 0, false), L.flipStats(fset()).avg, 1e-6);
+  near(look('hot', 10, true), [['x2', 0.4, 20], ['x3', 0.2, 30], ['x5', 0.1, 50], ['+10', 0.2, 20], ['+20', 0.1, 30]].reduce((a, [, p, P]) => a + p * look('fight', P, true), 0), 1e-9);
+});
+
+test('フリップ：平均値と分散度を動かしたときの標準偏差が、仕様の値と一致する', () => {
+  const std = L.flipStats(fset()).avg;
+  for (const [avg, ...sds] of [[3, 6.525, 11.574, 30.297], [std, 12.223, 16.844, 34.313], [8, 17.025, 20.941, 37.266]]) {
+    [0, 50, 100].forEach((spread, i) => { const r = L.flipStats(fset({ avg, spread })); near(r.sd, sds[i], 0.001); near(r.avg, avg, 1e-6); });
+  }
+});
+
+test('フリップ：分散度を0から100まで動かしても、平均はずれず、標準偏差は下がらず、固定した項目とSTOPの下限は守る', () => {
+  const sets = [{ avg: 3 }, { avg: null }, { avg: 8 }, { avg: 30, limit: 50 }, { avg: -1, limit: 30 }, { avg: 6, pins: [{ k: 'lose', p: 100 }, { k: 'x2', p: 200 }] }, { avg: 5, pins: [{ k: 'stop', p: 50 }, { k: 'hot', p: 5 }] },
+    { avg: 12, items: [{ k: 'stop', p: 300 }, { k: '+20', p: 200 }, { k: 'x9', p: 100 }, { k: '-5', p: 200 }, { k: '/3', p: 150 }, { k: 'reverse', p: 50 }] }];
+  for (const set of sets) {
+    let s = L.changeFlip(L.newSave(), { limit: set.limit || 100 });
+    s = Object.assign({}, s, { flip: Object.assign({}, s.flip, { settings: Object.assign({}, s.flip.settings, { items: set.items || null, pins: set.pins || [] }) }) });
+    s = L.changeFlip(s, { avg: set.avg });
+    const avg = L.flipStats(s.flip.settings).avg;
+    let last = -1;
+    for (let spread = 0; spread <= 100; spread += 5) {
+      const t = L.changeFlip(s, { spread }), q = t.flip.settings, r = L.flipStats(q), b = boardOf(t, 'fight');
+      near(r.avg, avg, 1e-6); assert.ok(r.sd >= last - 1e-9, `${JSON.stringify(set)} 分散度${spread}: ${last} → ${r.sd}`); last = r.sd;
+      for (const x of set.pins || []) assert.equal(r.odds.find((y) => y.k === x.k).p, x.p / 1000);
+      assert.ok(ring(b));
+      for (const x of r.odds) { assert.ok(x.p >= (x.k === 'stop' ? 0.05 : 0.005) - 1e-9, `${x.k} ${x.p}`); near(share(b, x.k), x.p, 2e-6); }
+    }
+  }
+});
+
+test('フリップ：平均値は選べる範囲に収まる。上限を変えても指定した平均値を保つ', () => {
+  let s = L.changeFlip(L.newSave(), { avg: 8 });
+  near(L.flipStats(s.flip.settings).avg, 8, 1e-6);
+  for (const limit of [30, 50, 100]) { s = L.changeFlip(s, { limit }); assert.equal(s.flip.settings.avg, 8); near(L.flipStats(s.flip.settings).avg, 8, 1e-6); near(L.flipOutlook(s.flip.game), 8, 1e-4); }
+  const top = L.flipRange(fset({ limit: 30 })).max;
+  s = L.changeFlip(L.changeFlip(s, { avg: 60 }), { limit: 30 });
+  assert.equal(s.flip.settings.avg, top);
+  assert.equal(L.changeFlip(s, { avg: -99 }).flip.settings.avg, L.flipRange(fset({ limit: 30 })).min);
+  assert.ok(top < 30 && L.flipRange(fset()).min < 0);
+  // 標準の平均に戻せば「指定なし」。分散度だけを動かしたときは、そのときの平均を保つ
+  s = L.changeFlip(L.newSave(), { spread: 20 });
+  near(s.flip.settings.avg, 5.619, 0.001);
+  assert.equal(L.changeFlip(s, { spread: 50 }).flip.settings.avg, null);
+  for (const bad of [{ avg: NaN }, { avg: 'x' }, { spread: 'x' }, { spread: NaN }]) assert.deepEqual(L.changeFlip(s, bad).flip.settings, s.flip.settings);
+  assert.equal(L.changeFlip(s, { spread: 500 }).flip.settings.spread, 100);
+  s = L.changeFlip(L.editFight(s, { type: 'remove', k: 'hot' }).save, { avg: null, spread: 50, items: null });
+  assert.deepEqual(s.flip.settings, fset()); assert.deepEqual(s.flip.game.table, L.newSave().flip.game.table);
+});
+
+test('フリップ：固定した項目がなければ、調整を強めるほど平均は上がり続ける（項目を変えても）', () => {
+  // 平均値を範囲の全体で動かし、どこでも指定どおりになることで確かめる
+  for (const items of [null, [['stop', 50], ['-5', 500], ['/3', 300], ['+20', 150]], [['stop', 400], ['+1', 300], ['-1', 300]], [['stop', 100], ['lose', 400], ['reverse', 400], ['x9', 100]], [['stop', 500], ['shield', 200], ['hot', 200], ['lose', 100]]]) {
+    const s = fset({ items: items && items.map(([k, p]) => ({ k, p })) }), r = L.flipRange(s);
+    for (let i = 1; i < 12; i++) { const avg = r.min + ((r.max - r.min) * i) / 12; near(L.flipStats(Object.assign({}, s, { avg })).avg, avg, 1e-6); }
+  }
+});
+
+test('フリップ：勝負盤の項目の追加・削除・数字の変更・固定。STOPは消せず5%以上、最大16種類', () => {
+  let s = L.newSave();
+  const op = (o, error) => { const r = L.editFight(s, o); assert.equal(r.error, error || null, JSON.stringify(o)); if (error) assert.equal(r.save, s); s = reload(r.save); const t = boardOf(s, 'fight'); assert.equal(t.w.reduce((a, b) => a + b), FULL); assert.ok(ring(t), t.cells.join(' ')); };
+  const kinds = () => L.flipStats(s.flip.settings).odds.map((x) => x.k), pc = (k) => L.flipStats(s.flip.settings).odds.find((x) => x.k === k).p * 100;
+  op({ type: 'remove', k: 'stop' }, 'stop'); op({ type: 'add', k: 'x2' }, 'duplicate'); op({ type: 'remove', k: 'x9' }, 'missing');
+  for (const k of ['+0', '+21', '-6', 'x1', 'x10', '/4', '/1', 'zero', '', undefined]) op({ type: 'add', k }, 'range');
+  op({ type: 'add', k: '+20' }); near(pc('+20'), 5, 1e-9); near(pc('stop'), 22 * 0.95, 0.5);
+  op({ type: 'add', k: '/3' }); op({ type: 'add', k: '-5' }, 'full'); assert.equal(kinds().length, 16);
+  assert.deepEqual(kinds(), ['stop', '+1', '+2', '+3', '+5', '+20', 'x2', 'x3', 'x5', '-2', '/2', '/3', 'shield', 'hot', 'lose', 'reverse']);
+  op({ type: 'mult', k: '+20', to: 7 }); assert.ok(kinds().includes('+7')); op({ type: 'mult', k: '+7', to: 5 }, 'duplicate'); op({ type: 'mult', k: '+7', to: 21 }, 'mult'); op({ type: 'mult', k: '/3', to: 4 }, 'mult'); op({ type: 'mult', k: 'lose', to: 2 }, 'mult');
+  op({ type: 'chance', k: 'lose', percent: 20 }); near(pc('lose'), 20, 1e-9); op({ type: 'chance', k: 'lose', percent: 0.4 }, 'chance'); op({ type: 'chance', k: 'stop', percent: 4.9 }, 'chance'); op({ type: 'chance', k: 'x2', percent: 99 }, 'chance');
+  op({ type: 'chance', k: 'stop', percent: 5 }); near(pc('stop'), 5, 1e-9);
+  op({ type: 'pin', k: 'hot', on: true }); const hot = pc('hot');
+  for (const set of [{ avg: 10 }, { spread: 90 }, { limit: 30 }, { avg: 2 }, { spread: 5 }]) { s = reload(L.changeFlip(s, set)); assert.deepEqual([pc('stop'), pc('lose'), pc('hot')].map((x) => x.toFixed(9)), [5, 20, hot].map((x) => x.toFixed(9))); }
+  op({ type: 'pin', k: 'stop', on: false }); op({ type: 'chance', k: 'lose', percent: null }); assert.deepEqual(s.flip.settings.pins.map((x) => x.k), ['hot']);
+  // STOP だけは残る。ほかを全部消しても2項目は必要
+  for (const k of kinds().filter((x) => x !== 'stop').slice(1)) op({ type: 'remove', k });
+  op({ type: 'remove', k: '+1' }, 'few'); assert.deepEqual(kinds(), ['stop', '+1']);
+  // 固定だけで100%を超えるときは、古い固定から外す
+  s = L.newSave(); op({ type: 'chance', k: 'x2', percent: 60 }); op({ type: 'chance', k: 'x3', percent: 50 }); assert.deepEqual(s.flip.settings.pins, [{ k: 'x3', p: 500 }]);
+  const on = flipTo(L.pickFlip(s, 1), '+1');
+  for (const o of [{ type: 'add', k: '+9' }, { type: 'pin', k: 'x2', on: true }]) assert.deepEqual(L.editFight(on, o), { save: on, error: 'locked' });
+});
+
+test('フリップ：ゲーム開始時の盤を保存し、途中では変わらない。次のゲームから新しい設定になる', () => {
+  let s = L.changeFlip(F0(), { avg: 9, spread: 80 });
+  const t = s.flip.game.table;
+  s = reload(flipTo(s, '+3')); assert.equal(L.changeFlip(s, { avg: 3, spread: 0, limit: 30, items: null }), s);
+  const moved = keep(s); Object.assign(moved.flip.settings, { avg: 3, spread: 50 });      // ほかの方法で設定だけが変わっても
+  const u = L.sanitize(moved); assert.deepEqual(u.flip.game.table, t);
+  const next = L.clearFlip(flipTo(u, 'stop')).flip.game.table;
+  assert.notDeepEqual(next, t); near(share(next, 'stop'), L.flipStats(fset({ avg: 3 })).odds[0].p, 2e-6);
 });
 
 test('フリップ：マスの効果。下限1・÷2の切り上げ・上限・盾の重複', () => {
@@ -1090,31 +1182,33 @@ test('フリップ：マスの効果。下限1・÷2の切り上げ・上限・�
     assert.equal(st(limit - 2, false, '+1', limit)[2], null);
   }
   for (const k of ['lose', 'reverse']) { assert.deepEqual(st(8, false, k), [8, false, k, null, false]); assert.deepEqual(st(8, true, k), [8, false, null, k, false]); }
+  for (const sh of [false, true]) assert.deepEqual(st(8, sh, 'stop'), [8, sh, 'stop', null, false], 'STOP は盾があっても終わる');
   assert.deepEqual(st(8, false, 'shield'), [8, true, null, null, false]);
   assert.deepEqual(st(8, true, 'shield'), [11, true, null, null, false], '盾の重複は＋3');
   for (const sh of [false, true]) assert.deepEqual(st(8, sh, 'hot'), [8, sh, null, null, true]);
   assert.deepEqual([['/2', 3], ['-2', 1], ['x5', 30], ['/2', 4], ['-2', 3]].map(([k, P]) => L.flipStep(P, false, k, 100).edge), ['up', 'low', 'high', null, null]);
 });
 
-test('フリップ：勝った人を選び、スタート盤を必ず回してから、受け取る・もう1回を選ぶ', () => {
+test('フリップ：勝った人を選び、スタート盤を必ず回してから、STOPに止まるまで勝負盤を回す', () => {
   let s = L.newSave();
   assert.equal(L.beginFlip(s), s, '選ぶ前は回せない');
   assert.equal(L.pickFlip(s, 9), s);
   s = L.pickFlip(L.pickFlip(s, 1), 2);
   assert.equal(s.flip.game.winner, 2, '回す前は選び直せる');
-  assert.equal(L.takeFlip(s, s.flip.game.id), s, 'スタート盤の前は受け取れない');
   s = flipTo(s, '+3');
-  assert.deepEqual([s.flip.game.P, s.flip.game.wheel, L.flipChoosing(s.flip.game)], [3, 'fight', true]);
+  assert.deepEqual([s.flip.game.P, s.flip.game.wheel], [3, 'fight']);
   assert.equal(L.pickFlip(s, 1), s, '回したあとは変えられない');
   s = flipRun(s, '+5', 'x2');
   assert.deepEqual(s.flip.game.steps.map((x) => [x.k, x.P]), [['+3', 3], ['+5', 8], ['x2', 16]]);
-  s = L.takeFlip(s, s.flip.game.id);
-  assert.deepEqual([s.flip.game.finished.result, s.flip.game.finished.pay, s.flip.game.finished.delta, sums(s)], ['take', 1600, 1600, [-1600, 1600]]);
-  assert.equal(L.takeFlip(s, s.flip.game.id), s, '2度は受け取れない');
+  assert.equal(L.clearFlip(s), s, '途中では次へ進めない');
+  s = flipTo(s, 'stop');
+  assert.deepEqual([s.flip.game.finished.result, s.flip.game.finished.pay, s.flip.game.finished.delta, sums(s)], ['stop', 1600, 1600, [-1600, 1600]]);
   assert.equal(L.beginFlip(s), s, '終わったゲームは回せない');
   const id = s.flip.game.id;
   s = L.clearFlip(s);
   assert.deepEqual([s.flip.game.winner, s.flip.game.P, s.flip.game.wheel], [null, 0, 'start']); assert.notEqual(s.flip.game.id, id);
+  s = flipRun(L.pickFlip(s, 1), '+5', 'shield', 'stop');
+  assert.deepEqual([s.flip.game.finished.result, sums(s)], ['stop', [-1100, 1100]], '盾を持っていても、STOP で終わる');
 });
 
 test('フリップ：盾は没収か逆払いを1回だけ防ぎ、獲得予定はそのまま。次は防げない', () => {
@@ -1124,26 +1218,25 @@ test('フリップ：盾は没収か逆払いを1回だけ防ぎ、獲得予定�
     s = flipTo(s, 'shield');
     assert.deepEqual([s.flip.game.P, s.flip.game.shield], [8, true], '重複は＋3。盾は1つのまま');
     s = flipTo(s, k);
-    assert.deepEqual([s.flip.game.P, s.flip.game.shield, s.flip.game.finished, L.flipChoosing(s.flip.game), s.flip.game.steps.at(-1).guard], [8, false, null, true, k]);
+    assert.deepEqual([s.flip.game.P, s.flip.game.shield, s.flip.game.finished, s.flip.game.steps.at(-1).guard], [8, false, null, k]);
     s = flipTo(s, k);
     assert.deepEqual([s.flip.game.finished.result, sums(s)], [k, k === 'lose' ? [0, 0] : [-800, 800]]);
   }
 });
 
-test('フリップ：激アツのあとは激アツ盤を必ず1回。その間は受け取れず、盾は持ち越す', () => {
+test('フリップ：激アツのあとは激アツ盤を必ず1回。盾は持ち越す', () => {
   for (const sh of [false, true]) {
     let s = flipTo(flipAt(F0(), 8, sh), 'hot');
-    assert.deepEqual([s.flip.game.P, s.flip.game.wheel, s.flip.game.shield, L.flipChoosing(s.flip.game)], [8, 'hot', sh, false]);
-    assert.equal(L.takeFlip(s, s.flip.game.id), s);
+    assert.deepEqual([s.flip.game.P, s.flip.game.wheel, s.flip.game.shield], [8, 'hot', sh]);
     reload(s);
     const a = flipTo(s, '+20');
-    assert.deepEqual([a.flip.game.P, a.flip.game.wheel, a.flip.game.shield, L.flipChoosing(a.flip.game)], [28, 'fight', sh, true]);
+    assert.deepEqual([a.flip.game.P, a.flip.game.wheel, a.flip.game.shield], [28, 'fight', sh]);
     const m = flipTo(flipTo(flipAt(F0(), 50, sh), 'hot'), 'x2');
     assert.deepEqual([m.flip.game.finished.result, sums(m)], ['max', [10000, -10000]], '激アツ盤で上限');
   }
 });
 
-test('フリップ：上限に達したらMAXとして自動で受け取る', () => {
+test('フリップ：上限に達したらMAXとして終わる', () => {
   for (const limit of [30, 50, 100]) {
     const s = flipTo(flipAt(F0({ limit, base: 70 }), limit - 1), 'x3');
     assert.deepEqual([s.flip.game.finished.result, s.flip.game.P, s.flip.game.finished.pay, sums(s)], ['max', limit, limit * 70, [limit * 70, -limit * 70]]);
@@ -1151,12 +1244,12 @@ test('フリップ：上限に達したらMAXとして自動で受け取る', ()
 });
 
 test('フリップ：2人・3人・10人のどの終わり方でも、収支の合計は0。取り消すと元に戻る', () => {
-  for (const n of [2, 3, 10]) for (const end of ['take', 'lose', 'reverse', 'max']) {
+  for (const n of [2, 3, 10]) for (const end of ['stop', 'lose', 'reverse', 'max']) {
     let s = F0({ base: 300 }, n);
     s = Object.assign({}, s, { flip: Object.assign({}, s.flip, { people: s.flip.people.map((x, i) => Object.assign({}, x, { sum: i ? 100 : -100 * (n - 1) })) }) });
     const was = sums(s);
     s = L.pickFlip(s, n); s = flipAt(s, end === 'max' ? 99 : 7);
-    s = end === 'take' ? L.takeFlip(s, s.flip.game.id) : flipTo(s, end === 'max' ? '+1' : end);
+    s = flipTo(s, end === 'max' ? '+1' : end);
     const f = s.flip.game.finished, P = end === 'max' ? 100 : 7, sign = end === 'lose' ? 0 : end === 'reverse' ? -1 : 1;
     assert.equal(f.result, end);
     assert.deepEqual([f.pay, f.delta], [Math.abs(sign) * P * 300, sign * P * 300 * (n - 1)].map((x) => x + 0), `${n}人 ${end}`);
@@ -1177,7 +1270,7 @@ test('フリップ：2人・3人・10人のどの終わり方でも、収支の�
 });
 
 test('フリップ：二重抽選・二重確定・二重精算が起きず、どの場面で再読込しても同じ結果', () => {
-  let s = reload(F0({ base: 250, limit: 50, showAvg: true }, 4));
+  let s = reload(F0({ base: 250, limit: 50, avg: 6, spread: 70 }, 4));
   const begun = L.beginFlip(s);
   assert.equal(L.beginFlip(begun), begun);
   for (const t of [begun, reload(begun)]) {
@@ -1189,26 +1282,26 @@ test('フリップ：二重抽選・二重確定・二重精算が起きず、�
   s = reload(flipTo(s, '+5')); s = reload(flipTo(s, 'shield')); s = reload(flipTo(s, 'hot')); s = reload(L.beginFlip(s, 1)); s = reload(L.commitFlip(s, s.flip.game.pending.id).save);
   assert.deepEqual([s.flip.game.P, s.flip.game.shield], [15, true]);
   const spin = L.beginFlip(s);
-  assert.equal(L.takeFlip(spin, spin.flip.game.id), spin, '回し始めたら受け取れない');
-  assert.equal(L.takeFlip(s, 'x'), s, '別のゲームの受け取りは無視');
-  const done = reload(L.takeFlip(s, s.flip.game.id));
+  assert.equal(L.commitFlip(spin, 'x').save, spin, '別の抽選の確定は無視');
+  const done = reload(flipTo(s, 'stop'));
+  assert.equal(L.beginFlip(done), done);
   assert.deepEqual(sums(done), [15 * 250 * 3, -3750, -3750, -3750]);
   assert.equal(done.flip.history.length, 1);
   // 針の位置は、止まったマスの中
-  for (const key of ['start', 'fight', 'hot']) L.flipTable(key).cells.forEach((k, i) => {
+  for (const key of ['start', 'fight', 'hot']) boardOf(s, key).cells.forEach((k, i) => {
     const a = L.beginFlip(flipAt(F0(), key === 'start' ? 0 : 5, false, key), i), p = a.flip.game.pending;
-    assert.equal(L.indexAt(L.stopAngle(p.index, p.offset, L.flipTable(key).w), L.flipTable(key).w), i);
+    const w = boardOf(a).w;
+    assert.equal(L.indexAt(L.stopAngle(p.index, p.offset, w), w), i);
     assert.ok(Math.abs(p.offset) <= 0.5 - L.CONFIG.stopMargin);
   });
 });
 
-test('フリップ：ゲームの途中は、基準ポイント・上限・参加者を変えられない。平均の表示だけは変えられる', () => {
+test('フリップ：ゲームの途中は、どの設定も変えられない', () => {
   let s = F0({ base: 200, limit: 30 });
   assert.deepEqual([s.flip.game.base, s.flip.game.limit, s.flip.game.winner], [200, 30, 1], '回す前なら反映され、選んだ人はそのまま');
   for (const t of [L.beginFlip(s), flipTo(s, '+2')]) {
     for (const op of [{ type: 'add' }, { type: 'remove', id: 2 }, { type: 'name', id: 1, name: 'A' }]) assert.deepEqual(L.editFlip(t, op), { save: t, error: 'locked' });
-    const u = L.changeFlip(t, { base: 5, limit: 100, showAvg: true });
-    assert.deepEqual([u.flip.settings, u.flip.game], [{ base: 200, limit: 30, showAvg: true }, t.flip.game]);
+    assert.equal(L.changeFlip(t, { base: 5, limit: 100, avg: 9, spread: 10, items: null }), t);
   }
   for (const [v, want] of [[0, 1], [-5, 1], [2e9, 1e6], [12.7, 12], ['x', 12], [NaN, 12]]) { s = L.changeFlip(s, { base: v }); assert.equal(s.flip.settings.base, want); assert.equal(s.flip.game.base, want); }
   assert.equal(L.changeFlip(s, { limit: 77 }).flip.settings.limit, 30);
@@ -1224,11 +1317,11 @@ test('フリップ：参加者は2〜10人。名前の変更、収支が残っ�
   op({ type: 'add' }); op({ type: 'add' });
   assert.deepEqual(s.flip.people.map((x) => x.id), [1, 2, 3, 4]);
   s = L.pickFlip(s, 3); op({ type: 'remove', id: 3 }); assert.equal(s.flip.game.winner, null, '選んだ人が抜けたら選び直す');
-  s = L.takeFlip(flipTo(L.pickFlip(s, 4), '+5'), s.flip.game.id);
+  s = flipRun(L.pickFlip(s, 4), '+5', 'stop');
   s = L.clearFlip(s); assert.deepEqual(sums(s), [-500, -500, 1000]);
   op({ type: 'remove', id: 4 }); assert.deepEqual(s.flip.people.map((x) => [x.id, x.sum, x.out]), [[1, -500, false], [2, -500, false], [4, 1000, true]]);
   const id = s.flip.last.id, u = reload(L.undoFlip(s, id)); assert.deepEqual(u.flip.people.map((x) => [x.id, x.sum]), [[1, 0], [2, 0]], '取り消して0になった抜けた人は消える');
-  const g = L.takeFlip(flipTo(L.pickFlip(s, 1), '+1'), s.flip.game.id); assert.deepEqual(sums(g), [-400, -600, 1000], '抜けた人は精算に入らない');
+  const g = flipRun(L.pickFlip(s, 1), '+1', 'stop'); assert.deepEqual(sums(g), [-400, -600, 1000], '抜けた人は精算に入らない');
   op({ type: 'back', id: 4 }); assert.equal(s.flip.people[2].out, false); op({ type: 'back', id: 4 }, 'missing');
   while (s.flip.people.length < 10) op({ type: 'add' });
   op({ type: 'add' }, 'full');
@@ -1239,23 +1332,49 @@ test('フリップ：保存データがない・壊れていても動き、合�
   const base = keep(flipRun(F0({ base: 50 }, 3), '+5', 'x2')), bad = (fn) => { const o = keep(base); fn(o.flip); return L.sanitize(o).flip; };
   const old = keep(base); delete old.flip;
   const fresh = L.sanitize(old);
-  assert.deepEqual([fresh.flip.people.length, fresh.flip.settings, fresh.flip.game.P], [2, { base: 100, limit: 100, showAvg: false }, 0]);
+  assert.deepEqual([fresh.flip.people.length, fresh.flip.settings, fresh.flip.game.P], [2, FC.defaults, 0]);
   const same = keep(base); delete same.flip; const back = keep(fresh); delete back.flip; assert.deepEqual(back, same, '連チャンとレートは変わらない');
   for (const fn of [(f) => { f.game.P = 5000; }, (f) => { f.game.wheel = 'x'; }, (f) => { f.game.winner = 9; }, (f) => { f.game.steps = 3; }, (f) => { f.game = null; }, (f) => { f.game.pending = { id: 1 }; }, (f) => { f.game.P = 0; }]) assert.equal(bad(fn).game.P, 0);
   assert.deepEqual(bad((f) => { f.people[0].sum = 7; }).people.map((x) => x.sum), [0, 0, 0]);
   for (const fn of [(f) => { f.people = f.people.slice(0, 1); }, (f) => { f.people[1].id = 1; }, (f) => { f.people[1].name = ''; }, (f) => { f.people = 'x'; }]) assert.equal(bad(fn).people.length, 2);
   for (const v of [null, 3, 'x', []]) assert.equal(L.sanitize(Object.assign(keep(base), { flip: v })).flip.game.P, 0);
-  // 配分を変えたあとの版で開いても、回転前に決めたマスのまま
-  const s = L.beginFlip(flipAt(F0(), 5), at('fight', 'x5')), moved = keep(s); moved.flip.game.pending.index = 0;
-  assert.equal(L.sanitize(moved).flip.game.pending.index, at('fight', 'x5'));
+  for (const fn of [(x) => { x.avg = 'x'; }, (x) => { x.spread = {}; }, (x) => { x.items = [{ k: 'stop', p: 1000 }]; }, (x) => { x.items = [{ k: '+1', p: 500 }, { k: '+2', p: 500 }]; }, (x) => { x.items = [{ k: 'stop', p: 49 }, { k: '+2', p: 951 }]; }, (x) => { x.items = 3; }, (x) => { x.pins = [{ k: 'x2', p: 1 }]; }, (x) => { x.pins = null; }]) {
+    assert.deepEqual(bad((f) => fn(f.settings)).settings, base.flip.settings);
+  }
+  for (const t of [null, {}, { cells: ['stop'], w: [5] }, { cells: ['zero'], w: [FULL] }, { cells: ['+1'], w: [FULL] }]) { const g = bad((f) => { f.game.table = t; }).game; assert.deepEqual([g.P, g.table], [10, L.newSave().flip.game.table], '盤だけ壊れていたら、今の設定の盤で続ける'); }
+  // 盤が変わっても、回転前に決めたマスのまま
+  const at = (k) => boardOf(F0(), 'fight').cells.indexOf(k), s = L.beginFlip(flipAt(F0(), 5), at('x5')), moved = keep(s); moved.flip.game.pending.index = 0;
+  assert.equal(L.sanitize(moved).flip.game.pending.index, at('x5'));
   moved.flip.game.pending.cell = 'x9'; assert.equal(L.sanitize(moved).flip.game.pending, null);
+});
+
+test('フリップ：受け取るボタンがあった頃の保存データを、選択中・回転中・終了後のどれからでも引き継ぐ', () => {
+  const P = (id, name, sum) => ({ id, name, sum, out: false }), st = (k, p, shield) => ({ k, P: p, shield, guard: null, edge: null });
+  const old = (game, settings) => L.sanitize(Object.assign(keep(L.newSave()), { flip: {
+    settings: Object.assign({ base: 300, limit: 50, showAvg: true }, settings), people: [P(1, 'A', 3000), P(2, 'B', -1500), P(3, 'C', -1500)], next: 4,
+    game: Object.assign({ id: 'g2', winner: 2, base: 300, limit: 50, wheel: 'fight', P: 6, shield: true, steps: [st('+3', 3, false), st('shield', 3, true), st('x2', 6, true)], cut: false, rotation: 315.4, pending: null, finished: null }, game),
+    history: [{ id: 'g1', result: 'take', name: 'A', P: 5, pay: 1500, delta: 3000, n: 3 }], last: { id: 'g1', rows: [[1, 3000], [2, -1500], [3, -1500]] },
+  } })), std = L.newSave().flip.game.table, same = (s) => { assert.deepEqual(s.flip.history[0].result, 'take'); assert.deepEqual(sums(s), [3000, -1500, -1500]); assert.deepEqual(s.flip.game.table, std); assert.deepEqual(s.flip.settings, fset({ base: 300, limit: 50 })); reload(s); };
+  let s = old({}); same(s);
+  assert.deepEqual([s.flip.game.P, s.flip.game.shield, s.flip.game.winner, s.flip.game.wheel], [6, true, 2, 'fight'], '選択中：そのまま勝負盤で続ける');
+  assert.deepEqual(sums(flipTo(s, 'stop')), [1200, 2100, -3300]);
+  // 昔の勝負盤の18マスのどれで回転中でも、保存した結果のまま終わる
+  'lose +2 x2 /2 +5 x3 -2 +3 shield lose +1 x5 reverse +2 x2 +3 hot +5'.split(' ').forEach((cell, index) => {
+    s = old({ shield: false, pending: { id: 'p', wheel: 'fight', index, cell, offset: 0.1 } }); same(s);
+    const p = s.flip.game.pending, r = L.commitFlip(s, 'p'); assert.equal(std.cells[p.index], cell); assert.equal(r.outcome.cell, cell); assert.equal(r.save.flip.game.P, L.flipStep(6, false, cell, 50).P);
+  });
+  s = old({ wheel: 'hot', pending: { id: 'p', wheel: 'hot', index: 3, cell: '+20', offset: -0.2 } }); same(s); assert.equal(L.commitFlip(s, 'p').save.flip.game.P, 26);
+  s = old({ wheel: 'start', P: 0, shield: false, steps: [], pending: { id: 'p', wheel: 'start', index: 3, cell: '+5', offset: 0 } }); same(s); assert.equal(L.commitFlip(s, 'p').save.flip.game.P, 5);
+  s = old({ wheel: 'start', P: 0, shield: false, steps: [], winner: null }); same(s);
+  s = old({ id: 'g1', winner: 1, P: 5, shield: false, steps: [st('+5', 5, false)], finished: { result: 'take', pay: 1500, delta: 3000, rows: [[1, 'A', 3000], [2, 'B', -1500], [3, 'C', -1500]] } }); same(s);
+  assert.equal(s.flip.game.finished.result, 'take'); assert.deepEqual(sums(L.undoFlip(s, 'g1')), [0, 0, 0]); assert.equal(L.clearFlip(s).flip.game.wheel, 'start');
 });
 
 test('フリップ：連チャンとレートとは独立していて、互いに影響しない', () => {
   const rest = (s) => { const c = Object.assign({}, s); delete c.flip; return c; };
   const a = L.beginSpin(L.beginRate(L.newSave()), 0);
   let s = L.pickFlip(L.changeFlip(a, { base: 777, limit: 30 }), 2);
-  s = L.takeFlip(flipRun(s, '+5', 'x2'), s.flip.game.id); s = L.resetFlip(L.undoFlip(L.clearFlip(s), s.flip.last.id)); s = L.editFlip(s, { type: 'add' }).save;
+  s = L.changeFlip(s, { avg: 7, spread: 20 }); s = L.editFight(s, { type: 'add', k: 'x4' }).save; s = flipRun(s, '+5', 'x2', 'stop'); s = L.resetFlip(L.undoFlip(L.clearFlip(s), s.flip.last.id)); s = L.editFlip(s, { type: 'add' }).save;
   assert.deepEqual(rest(s), rest(a));
   const f = s.flip;
   s = L.commitSpin(s, s.game.pending.id, 0.5).save; s = L.commitRate(s, s.rate.pending.id).save; s = L.changeRate(L.clearRate(s), { min: 50 }); s = L.changeSettings(s, { base: 5 }); s = L.resetRecords(s);
@@ -1264,24 +1383,24 @@ test('フリップ：連チャンとレートとは独立していて、互い�
 
 test('フリップ：3つの盤とも、100万回の抽選の割合が配分の±0.2ポイント以内', () => {
   for (const key of ['start', 'fight', 'hot']) {
-    const t = L.flipTable(key), N = 1e6, n = t.w.map(() => 0);
+    const t = boardOf(L.newSave(), key), N = 1e6, n = t.w.map(() => 0);
     for (let i = 0; i < N; i++) n[L.drawIndex(t.w)]++;
     for (const k of new Set(t.cells)) near((t.cells.reduce((a, c, i) => a + (c === k ? n[i] : 0), 0) / N) * 100, share(t, k) * 100, 0.2, `${key} ${k}`);
   }
 });
 
-test('フリップ：10倍以上で必ず降りる遊び方を100万回。平均4.70倍、受け取れる確率37.1%', () => {
-  const N = 1e6, T = { start: L.flipTable('start'), fight: L.flipTable('fight'), hot: L.flipTable('hot') };
-  let total = 0, got = 0;
+test('フリップ：標準の配分で100万ゲーム。平均5.619倍・プラス61.9%・MAX 1.65%', () => {
+  const N = 1e6, g = L.newSave().flip.game, want = L.flipStats(fset());
+  let total = 0, plus = 0, max = 0;
   for (let i = 0; i < N; i++) {
-    let P = 0, sh = false, key = 'start', v = null;
-    while (v === null) {
-      if (key === 'fight' && P >= 10) { v = P; break; }
-      const t = T[key], r = L.flipStep(P, sh, t.cells[L.drawIndex(t.w)], 100);
-      P = r.P; sh = r.shield; key = r.hot ? 'hot' : 'fight';
-      if (r.end) v = r.end === 'lose' ? 0 : r.end === 'reverse' ? -P : P;
+    let P = 0, sh = false, key = 'start', end = null;
+    while (!end) {
+      const t = L.flipTable(g, key), r = L.flipStep(P, sh, t.cells[L.drawIndex(t.w)], g.limit);
+      P = r.P; sh = r.shield; key = r.hot ? 'hot' : 'fight'; end = r.end;
     }
-    total += v; if (v > 0) got++;
+    total += end === 'lose' ? 0 : end === 'reverse' ? -P : P;
+    if (end === 'stop' || end === 'max') plus++;
+    if (end === 'max') max++;
   }
-  near(total / N, 4.7, 0.05); near((got / N) * 100, 37.1, 0.3);
+  near(total / N, want.avg, 0.07); near((plus / N) * 100, want.plus * 100, 0.25); near((max / N) * 100, want.max * 100, 0.08);
 });
