@@ -1,9 +1,9 @@
 /*
  * sw.js — ホーム画面に追加したあと、通信がなくても開けるようにする。
  * VERSION は配るファイルの中身から決まる。ファイルを変えたら書き換える（node --test が正しい値を教える）。
- * 変わったときは新しい一式をまとめて保存し、次に開いたときから使う。古い版と混ざることはない。
+ * 変わったときは新しい一式をまとめて保存し、画面を離れたときに切り替える。古い版と混ざることはない。
  */
-const VERSION = 'ffa16ccd26b6';
+const VERSION = '8da618917f6d';
 const FILES = ['./', 'index.html', 'style.css', 'skin.js', 'logic.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable.png', 'icons/apple-touch-icon.png'];
 const PREFIX = 'chain-roulette-', CACHE = PREFIX + VERSION;
 

@@ -7,6 +7,15 @@
 
   /* アップデート履歴（新しい順）。更新したら、先頭に [日付, 見出し, 内容] を足す。見出しはホームに出るので12文字くらいまで */
   const UPDATES = [
+    ['2027/1/2', '不具合の修正', [
+      'スマホで、設定・履歴・遊び方などの右端（「閉じる」など）が切れることがあったのを修正',
+      '倍率が大きくなると、画面の外へはみ出していたのを修正',
+      '設定の「合計の平均」が隣の数字と重なっていたのと、保存した設定の「今の設定」の印が切れていたのを修正',
+      '針が止まった直後に、マスの名前と下の数字が一瞬重なっていたのを修正',
+      '参加者が多いときと横画面で、結果の下のボタンが画面の外に出ていたのを修正',
+      '遊んでいる途中で端末に保存できなくなると（空き容量がないときなど）、「回転中」のまま進まなくなっていたのを修正。保存できないことも1回だけ知らせる',
+      'ホーム画面から開いたアプリは、画面を離れている間に新しい版へ切り替わる（遊んでいる途中では切り替わらない）',
+    ]],
     ['2027/1/2', 'ステージに逆払い', [
       '確変・超確変ステージと、激アツ・超激アツステージの盤に「逆払い」を追加',
       '連チャンでは、復活ストックがあれば逆払いも1回防いで続く。ないときに止まると、倍率の分を失って終わる',
@@ -94,8 +103,16 @@
     const room = el.clientWidth, need = el.scrollWidth;
     if (room && need > room) el.style.fontSize = `${Math.floor(parseFloat(getComputedStyle(el).fontSize) * (room / need) * 0.98 * 10) / 10}px`;
   }
+  /** 倍率：桁が多くて1行に入らないときは、文字の大きさ（--ms）を幅に合わせて縮める */
+  function fitMult() {
+    const b = $('mult'), box = b.parentNode, x = b.previousElementSibling;
+    box.style.removeProperty('--ms');
+    const room = box.clientWidth - x.offsetWidth - 8, need = b.offsetWidth;
+    if (room > 0 && need > room) box.style.setProperty('--ms', `${Math.floor(parseFloat(getComputedStyle(b).fontSize) * (room / need))}px`);
+  }
   const counting = {};
-  function setNum(id, t) { const el = $(id); counting[id] = null; (el.querySelector('span') || el).textContent = t; fit(el); }
+  const fitted = new Set();      // 幅に合わせて縮める数字。閉じている画面の中では測れないので、開いたときに測り直す
+  function setNum(id, t) { const el = $(id); counting[id] = null; fitted.add(el); (el.querySelector('span') || el).textContent = t; fit(el); }
   /** カウントアップ：from から to まで数字を動かす。大きさは最終の数字で決めておき、途中では測り直さない */
   function countNum(id, from, to) {
     setNum(id, signed(to));
@@ -142,7 +159,7 @@
   /* ================================================================
    * 保存
    * ================================================================ */
-  let lastRaw = null, stored = true;
+  let lastRaw = null, stored = true, warned = false;      // lastRaw: 端末に入っているはずの内容（読み書きできたものだけ）
   function readDisk() {
     try { return localStorage.getItem(STORE_KEY); } catch (e) { return lastRaw; }
   }
@@ -153,8 +170,9 @@
   let view = save.view;       // 'chain'・'rate'・'flip'。タブごとに持ち、別タブの切り替えには影響されない
   function persist() {
     save.view = view;
-    lastRaw = JSON.stringify(save);
-    try { localStorage.setItem(STORE_KEY, lastRaw); stored = true; } catch (e) { stored = false; /* 保存できない環境でもプレイは続ける */ }
+    const raw = JSON.stringify(save);
+    // 保存できない環境でもプレイは続ける。lastRaw を進めると、端末に残った古い記録を別タブの続きと取り違えて巻き戻る
+    try { localStorage.setItem(STORE_KEY, raw); lastRaw = raw; stored = true; } catch (e) { stored = false; if (!warned) { warned = true; toast(''); } }
   }
   /** 別タブが先に進めていたら、その内容を採用する。採用したら true */
   function adoptDisk() {
@@ -635,7 +653,7 @@
       this.w = s.width; this.h = Math.max(40, Math.min(side ? 110 : 120, low - s.top));
       Object.assign(el.style, { left: `${s.left - a.left}px`, top: `${s.top - a.top}px`, width: `${this.w}px`, height: `${this.h}px` });
     },
-    open(x) { this.on = true; this.place(); this.set(x); document.body.classList.add('calling'); },
+    open(x) { this.on = true; $('call').classList.remove('out'); this.place(); this.set(x); document.body.classList.add('calling'); },
     set(x) {
       if (!this.on) return;
       this.now = x;
@@ -652,7 +670,14 @@
       let t = 0;
       const wait = addTask((dt) => { t += dt * warp(); if (t >= 0.5 || !this.on) { tasks.delete(wait); this.close(); } });
     },
-    close() { this.on = false; document.body.classList.remove('calling'); },
+    /** 名前が消えてから、下の数字を戻す（重なって見えないように） */
+    close() {
+      if (!this.on) return;
+      this.on = false;
+      $('call').classList.add('out');
+      let t = 0;
+      const wait = addTask((dt) => { t += dt; if (this.on) tasks.delete(wait); else if (t >= 0.1) { tasks.delete(wait); document.body.classList.remove('calling'); } });
+    },
   };
 
   /** 超確変の回る虹。256px の絵を拡大して回すので、大きな面を持たずに済む */
@@ -1029,7 +1054,7 @@
     const before = shownMult;
     shownMult = g.mult;
     $('mult').parentNode.classList.toggle('long', g.mult >= 1000);
-    fit($('mult').parentNode);
+    fitMult();
     $('chain').textContent = `${g.chain}回`;
     // 獲得予定：ルーレット前の報酬があるときは、報酬込みの合計と、その内訳
     const W = g.bonus || 0, f = W ? g.finished : null;
@@ -1578,8 +1603,8 @@
   /** 報酬込みの期待値。内訳の足し算が合うように、失う分は丸めたあとの差で出す */
   function renderWithReward(s, a) {
     const r = L.rewardStats(s), at = (x) => points(x, s.base), had = s.bonus, avg = at(r.avg), only = at(a.avg), loss = at(had / s.base + a.avg) - avg;
+    $('wrTimes').textContent = `基準の${minus2(r.avg)}倍`;      // 右の文字を先に入れて、残りの幅に合わせる
     setNum('wrAvg', `${signed(avg)}点`);
-    $('wrTimes').textContent = `基準の${minus2(r.avg)}倍`;
     $('wrParts').hidden = $('wrVs').hidden = !s.bonus;
     $('wrParts').innerHTML = `<span>報酬 ${signed(had)}</span><span>ルーレットの平均 ${signed(only)}</span>${s.hold === 'bet' ? `<span>報酬を失うことで下がる量 −${fmt(loss)}</span>` : ''}`;
     setNum('wrSd', `±${fmt(at(r.sd))}`);
@@ -3467,10 +3492,11 @@
   }
   /* 2つのタブが同時に自動で回すと、抽選が2回になる。先に名乗り、少し待っても自分のままなら回す */
   const TURN_KEY = `${STORE_KEY}.turn`;
-  function claim(id) { try { localStorage.setItem(TURN_KEY, id); } catch (e) { /* 保存できない環境では、1つのタブだけで動く */ } }
+  let solo = false;      // 名乗れない（保存できない）環境では、待たずに回す
+  function claim(id) { try { localStorage.setItem(TURN_KEY, id); solo = false; } catch (e) { solo = true; } }
   function claimed(id) {
     try {
-      if (localStorage.getItem(TURN_KEY) !== id) return !stored;
+      if (localStorage.getItem(TURN_KEY) !== id) return solo;
       localStorage.removeItem(TURN_KEY);
     } catch (e) { /* 同上 */ }
     return true;
@@ -3630,6 +3656,7 @@
     $('soundRow').dataset.jump = view === 'rate' ? '演出・音' : '';
     if (m === $('settingsModal')) { renderSkins(); renderPresets(); }
     if (m === $('settingsModal') && view === 'flip') { $('flFightMsg').textContent = $('flMsg').textContent = ''; renderFlipTune(save.flip.settings); }
+    for (const el of fitted) if (m.contains(el)) fit(el);
     m.firstElementChild.scrollTop = 0;
     renderJump(m);
     if (m === $('helpModal') && view !== 'chain') jumpTo(m, view === 'flip' ? 'フリップ' : 'レート', true);      // 今の画面の説明から見せる
@@ -3686,7 +3713,7 @@
     const html = list.map((x, i) => {
       if (!x) return `<li data-i="${i}"><span class="free">${i + 1}　空き</span><span class="do"><button type="button" class="put">今の設定を保存</button></span></li>`;
       const m = PRE_MAIN[view](presetNow(i));
-      return `<li data-i="${i}"><span class="who"><b>${esc(x.name)}${presetState(i) ? '<i>今の設定</i>' : ''}</b><small>${m.slice(0, 3).map(([k, v]) => `${k.replace(/^(平均|連チャン上限|最高額).*/, (t) => (t[0] === '平' ? '平均' : t[0] === '連' ? '上限' : '最高'))}${v}`).join('・')}</small></span>`
+      return `<li data-i="${i}"><span class="who"><b>${esc(x.name)}</b><small>${presetState(i) ? '<i>今の設定</i>' : ''}${m.slice(0, 3).map(([k, v]) => `${k.replace(/^(平均|連チャン上限|最高額).*/, (t) => (t[0] === '平' ? '平均' : t[0] === '連' ? '上限' : '最高'))}${v}`).join('・')}</small></span>`
         + `<span class="do"><button type="button" class="load"${lock ? ' disabled' : ''} aria-label="「${esc(x.name)}」を呼び出す">呼び出す</button><button type="button" class="put" aria-label="「${esc(x.name)}」に上書き">上書き</button><button type="button" class="del" aria-label="「${esc(x.name)}」を削除">削除</button></span></li>`;
     }).join('');
     if ($('preList').dataset.h !== html) { $('preList').innerHTML = html; $('preList').dataset.h = html; }
@@ -4239,7 +4266,8 @@
     const m = x.measureText('8'), dy = (m.actualBoundingBoxAscent - m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) / 200;
     if (Math.abs(dy) < 0.3) document.documentElement.style.setProperty('--num-dy', dy.toFixed(3));
   } catch (e) { /* 測れない端末ではそのまま */ }
-  window.addEventListener('resize', () => { FX.resize(); placeFast(); if (call.on) { call.place(); call.set(call.now); } if (stage) stage.again(); for (const id of ['spinLabel', 'hope', 'total', 'points', 'pointsOf', 'resTitle', 'resReward', 'resRoulette', 'resSum', 'resDelta', 'resTotal', 'rateLo', 'rateMean', 'rateHi', 'rrValue']) fit($(id));
+  window.addEventListener('resize', () => { FX.resize(); placeFast(); if (call.on) { call.place(); call.set(call.now); } if (stage) stage.again(); for (const el of fitted) if (el.clientWidth) fit(el);
+    fitMult(); fit($('spinLabel')); fit($('resTitle'));
     fit($('rateNow').parentNode);
     if (view === 'flip') {
       for (const id of ['flA', 'flB', 'flC', 'flTitle', 'flDelta', 'flPay']) fit($(id));
@@ -4265,6 +4293,11 @@
     link.rel = 'manifest'; link.href = 'manifest.webmanifest';
     document.head.append(link);
     if (navigator.serviceWorker) {
+      // 切り替わったら読み込み直す。開いたままのアプリに、古い画面が残らないようにする。ゲームは保存済みなので続きから始まる
+      let owner = navigator.serviceWorker.controller, stale = false;
+      const renew = () => { if (stale && stored && !fast && !staged() && !modalOpen() && (phase === 'idle' || phase === 'result')) { stale = false; location.reload(); } };
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (owner) stale = true; owner = navigator.serviceWorker.controller; if (document.hidden) renew(); });
+      document.addEventListener('visibilitychange', renew);
       navigator.serviceWorker.register('sw.js').then((reg) => {
         // 新しい版は裏で保存しておき、画面を離れたときに切り替える（遊んでいる途中では変えない）
         document.addEventListener('visibilitychange', () => {

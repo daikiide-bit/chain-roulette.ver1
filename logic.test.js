@@ -981,6 +981,17 @@ test('アプリ化：sw.js の版が、配るファイルの中身と一致す�
   for (const i of m.icons) assert.ok(files.includes(i.src), i.src);
 });
 
+test('画面の部品：id は重ならず、app.js が使う id はすべて index.html にある', () => {
+  const fs = require('node:fs'), path = require('node:path'), read = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
+  const html = read('index.html'), app = read('app.js');
+  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids.filter((x, i) => ids.indexOf(x) !== i), []);
+  const made = [...app.matchAll(/id="([\w-]+)"|\.id = '([\w-]+)'/g)].map((m) => m[1] || m[2]);      // app.js が自分で作る部品
+  const used = new Set([...app.matchAll(/\$\('([\w-]+)'\)/g)].map((m) => m[1]));
+  assert.ok(used.size > 100);
+  assert.deepEqual([...used].filter((x) => !ids.includes(x) && !made.includes(x)), []);
+});
+
 /* ---------------- デザインテーマ ---------------- */
 test('デザイン: どのテーマと、でたらめなカスタムの3色でも、文字の明暗比が4.5以上', () => {
   const fs = require('node:fs'), path = require('node:path');

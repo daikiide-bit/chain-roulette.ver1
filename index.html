@@ -118,6 +118,7 @@
 <!-- 結果 -->
 <div id="result" class="result" role="dialog" aria-modal="true" aria-labelledby="resTitle" hidden>
   <div class="result-card">
+    <div class="res-main">
     <p id="resTitle" class="res-title"></p>
     <p id="resDelta" class="res-delta"><span></span></p>
     <p id="resBest" class="best" hidden><b>自己ベスト更新</b><span></span></p>
@@ -131,6 +132,8 @@
       <div><dt>連チャン</dt><dd id="resChain"></dd></div>
       <div><dt id="resTotalName">合計</dt><dd id="resTotal"></dd></div>
     </dl>
+    </div>
+    <div class="res-foot">
     <p id="resStage" class="res-stage" hidden></p>
     <div id="resFlow" class="flow" role="group"><ol></ol></div>
     <div class="res-go">
@@ -141,6 +144,7 @@
       <button type="button" class="tool" id="resHistory">履歴</button>
       <button type="button" class="tool" id="resSettings">設定</button>
       <button type="button" class="tool" id="resRate">レートに切り替え</button>
+    </div>
     </div>
   </div>
 </div>
@@ -172,7 +176,7 @@
       <p id="flCalc" class="fl-calc"></p>
       <p id="flStage" class="res-stage" hidden></p>
     </div>
-    <div class="fl-table"><table><thead><tr><th scope="col">収支表<span id="flTopNote" class="top-note" hidden>★最高</span></th><th scope="col">今回</th><th scope="col">合計</th></tr></thead><tbody id="flRows"></tbody></table></div>
+    <div class="fl-table"><table><thead><tr><th scope="col"><span id="flTopNote" class="top-note" hidden>★最高</span><b>収支表</b></th><th scope="col">今回</th><th scope="col">合計</th></tr></thead><tbody id="flRows"></tbody></table></div>
     <div class="fl-foot">
       <button type="button" id="flipAgain" class="spin again">次のフリップへ</button>
       <div class="res-tools">
