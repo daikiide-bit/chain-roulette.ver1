@@ -423,7 +423,8 @@ test('CSV：見出しと人数分の行。名前が式として読まれない',
   const s = open({ players: b.roster, name: '新年会' }).session, csv = K.exportCsv(K.putRecord(b, K.pack(s, T0)));
   const rows = csv.replace('\ufeff', '').trim().split('\r\n');
   assert.ok(csv.startsWith('\ufeff"日付","セッション","名前","バイイン","アウト"'));
-  assert.deepEqual(rows.slice(1), ['"2027-01-02","新年会","\'=1+1",3000,0,0,0,-3000,"",6000', '"2027-01-02","新年会","カンマ,""と",3000,0,0,0,-3000,5000,6000']);
+  assert.deepEqual(rows.slice(1), ['"2027-01-02","新年会","\'=1+1",3000,0,0,0,-3000,"",6000,0', '"2027-01-02","新年会","カンマ,""と",3000,0,0,0,-3000,5000,6000,0']);
+  assert.ok(rows[0].endsWith('"セッションの差","差の補正（収支に含む）"'));      // 今までの列の並びは変えず、補正は最後に足す
 });
 
 test('通算：順位・期間・フリップだけ・折れ線。終わっていないセッションは入らない', () => {
@@ -486,13 +487,33 @@ test('壊れたセッションは開かず、元の参加者に戻す', () => {
   assert.equal(reload(Object.assign(copy(s), { session: 'x' })).session, null);
 });
 
-test('SPIN の前の注意：1ゲームの最大の支払いが、残りを超える人', () => {
-  let s = L.changeFlip(open({ players: four().map((x) => (x.name === 'C' ? Object.assign({}, x, { limit: null }) : x)) }), { base: 100, limit: 30, pay: 'all' });
-  s = L.pickFlip(s, s.flip.people[0].id);
-  // 全員の残りは 2,000。払う人は最大 3,000、回す人は逆払いで最大 2,900 × 3人
-  assert.deepEqual(K.risky(s).map((x) => [x.name, x.left, x.pay]), [['A', 2000, 8700], ['B', 2000, 3000], ['D', 2000, 3000]]);
-  assert.deepEqual(K.risky(Object.assign({}, s, { session: Object.assign({}, s.session, { by: 'chip' }) })), []);
-  assert.deepEqual(K.risky(L.newSave()), []);
+test('フリップの支払いが残りを超える確率：払う人は1人分、回す人は逆払いの人数分。上限なしと到達済みは入れない', () => {
+  const near = (a, b, d) => assert.ok(Math.abs(a - b) <= d, `${a} と ${b}`);
+  const at = (limits, o) => {
+    let s = L.changeFlip(open(Object.assign({ players: four().map((x, i) => Object.assign({}, x, { limit: limits[i] })) }, o)), { base: 100, limit: 100, pay: 'all' });
+    return L.pickFlip(s, s.flip.people[0].id);
+  };
+  // バイイン 3,000 のあと、残りは A 1,000、B 900、C 2,000、D 4,000
+  const s = at([4000, 3900, 5000, 7000]), r = K.chances(s, s.flip.game), p = Object.fromEntries(r.map((x) => [x.name, x.p]));
+  assert.deepEqual(r.map((x) => [x.name, x.left, x.spin]).sort(), [['A', 1000, true], ['B', 900, false], ['C', 2000, false], ['D', 4000, false]]);
+  near(p.B, 0.15, 0.01); near(p.C, 0.065, 0.005); near(p.D, 0.03, 0.005);
+  assert.equal(p.A, L.flipOver(s.flip.game, 1000, 3, true));      // 回す人：逆払いで、1人分 × 3人
+  assert.ok(r.every((x, i) => !i || r[i - 1].p >= x.p));
+  // 上限なしと、上限に到達した人は出さない。チップで精算するとき・人を選ぶ前・セッションがないときは、だれも出さない
+  const u = at([null, 3000, 2500, 3001]);
+  assert.deepEqual(K.chances(u, u.flip.game).map((x) => x.name), ['D']);
+  const chip = at([4000, 4000, 4000, 4000], { by: 'chip' });
+  assert.deepEqual(K.chances(chip, chip.flip.game), []);
+  const none = L.pickFlip(s, null);
+  assert.deepEqual(K.chances(none, none.flip.game), []);
+  assert.deepEqual(K.chances(L.newSave(), L.newSave().flip.game), []);
+  // 回すたびに変わる。最後の1回は、精算を記録したあとでも、回す前の g なら前の残りのまま
+  const spin = (x, k) => { const c = L.flipTable(x.flip.game).cells.indexOf(k), y = K.beginFlip(x, c); return K.commitFlip(y, y.flip.game.pending.id).save; };
+  const up = spin(s, '+5'), more = K.chances(up, up.flip.game), end = spin(up, 'stop');
+  assert.ok(more.find((x) => x.name === 'B').p > p.B);
+  assert.ok(end.session.log.some((e) => e.k === 'flip'));
+  assert.deepEqual(K.chances(end, up.flip.game), more);
+  assert.deepEqual(K.chances(end, end.flip.game), []);
 });
 
 test('通算は、選んだセッションだけでも出せる。消した記録は数えない', () => {
@@ -524,4 +545,101 @@ test('開いているセッションを消すと、フリップは始める前�
   const on = K.beginFlip(L.changeFlip(L.pickFlip(s, s.session.players[0].fid), { pay: 'all' }), 0);
   assert.ok(L.flipOn(on.flip.game));
   assert.equal(K.discard(on), on);
+});
+
+/* ---- 差の補正 ---- */
+/** n 人が buy ずつ入れて、outs の額でアウトした、終える前のセッション（アウトは draft） */
+const ending = (buys, outs) => {
+  const players = buys.map((_, i) => ({ id: `id${i}xx`, name: `人${i}`, limit: 5000, off: false }));
+  let s = K.start(L.newSave(), { date: '2027-01-02', name: '', buy: 3000, by: 'app', players, first: false, t: 1e12 });
+  buys.forEach((v, i) => { s = K.change(s, K.addIn, players[i].id, v, 1e12); });
+  outs.forEach((v, i) => { s = K.change(s, K.setDraft, players[i].id, v); });
+  return s;
+};
+const settled = (s, fix, st) => { const c = K.closed(s.session, s.session.draft, 2e12), v = fix && K.split(c, fix.how, fix.p); return K.finish(s, st || drawer(), 'k', s.session.draft, 2e12, fix && Object.assign({ v }, fix)); };
+function drawer(init) { const m = new Map(init ? [['k', init]] : []); return { m, getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) }; }
+
+test('差を全員で均等に分ける：100点単位。余りは収支の高い人から、100点未満は1位の人。合計は0', () => {
+  // バイイン 39,000・アウト 30,700（差 8,300）を10人で
+  const buys = [3000, 3000, 3000, 3000, 3000, 3000, 3000, 6000, 6000, 6000], outs = [9000, 200, 5000, 0, 3000, 1000, 500, 7000, 4000, 1000];
+  assert.equal(buys.reduce((a, b) => a + b), 39000); assert.equal(outs.reduce((a, b) => a + b), 30700);
+  const r = settled(ending(buys, outs), { how: 'even' }), t = K.review(r.book.list[0]);
+  assert.equal(t.diff, 8300); assert.equal(t.rest, 0);
+  assert.deepEqual(t.rows.map((x) => x.fix), [900, 900, 900, 800, 800, 800, 800, 800, 800, 800]);      // 収支の高い順
+  assert.deepEqual(t.rows.slice(0, 3).map((x) => x.name), ['人0', '人2', '人7']);
+  assert.equal(t.rows.reduce((a, x) => a + x.net, 0), 0);
+  assert.ok(K.settle(t.rows.map((x) => ({ id: x.id, v: x.net }))).length > 0);
+  // アウトが多すぎるとき：同じ分け方で引く
+  const m = K.review(settled(ending([3000, 3000, 3000], [5000, 3000, 1750]), { how: 'even' }).book.list[0]);
+  assert.equal(m.diff, -750);
+  assert.deepEqual(m.rows.map((x) => [x.name, x.fix]), [['人0', -350], ['人1', -200], ['人2', -200]]);
+  assert.equal(m.rows.reduce((a, x) => a + x.net, 0), 0);
+  // 1人に付ける
+  const o = K.review(settled(ending([3000, 3000, 3000], [5000, 3000, 1750]), { how: 'one', p: 'id1xx' }).book.list[0]);
+  assert.deepEqual(o.rows.map((x) => x.fix), [0, -750, 0]);
+  assert.equal(o.rest, 0);
+});
+
+test('差の分け方は、どんな人数と差でも合計が差と同じになる', () => {
+  let x = 7;
+  const rnd = (n) => { x = (x * 48271) % 2147483647; return x % n; };
+  for (let i = 0; i < 400; i++) {
+    const n = 2 + rnd(9), s = ending(Array.from({ length: n }, () => 1 + rnd(9000)), Array.from({ length: n }, () => rnd(9000))), c = K.closed(s.session, s.session.draft, 5), d = K.tally(c).diff;
+    const v = K.split(c, 'even'), a = v.map((y) => Math.abs(y[1]));
+    assert.equal(v.reduce((p, y) => p + y[1], 0), d);
+    assert.ok(v.every((y) => Math.sign(y[1]) === Math.sign(d)));
+    if (d) { const k = K.setFix(c, 'even', null, 5); assert.equal(K.tally(k).rows.reduce((p, y) => p + y.net, 0), 0); assert.ok(Math.max(...a) - (a.length < n ? 0 : Math.min(...a)) < 200); }
+  }
+});
+
+test('補正は別の記録として残る。バイイン・アウト・負け可能額の残りは変わらず、書き出して読んでも同じ', () => {
+  const s = ending([3000, 3000], [1000, 4500]), r = settled(s, { how: 'even' }), rec = r.book.list[0], u = K.unpack(rec);
+  assert.deepEqual(rec.g.filter((e) => e[0] !== 'i' && e[0] !== 'o'), []);
+  assert.deepEqual(u.fix, { t: 2e12, how: 'even', v: [['id1xx', 300], ['id0xx', 200]] });
+  const a = K.rowOf(u, 'id0xx');
+  assert.deepEqual([a.in, a.out, a.fix, a.net, a.left], [3000, 1000, 200, -1800, 3000]);      // 残り＝5,000−2,000
+  assert.deepEqual(K.pack(u, rec.t1), rec);
+  const back = K.readFile(K.exportJson(r.book, 'x'));
+  assert.equal(back.error, null);
+  assert.deepEqual(back.data.list[0], rec);
+  assert.deepEqual(K.readBook(JSON.stringify(r.book)).list[0], rec);
+  assert.ok(K.exportCsv(r.book).split('\r\n')[1].endsWith('"",500,300') || K.exportCsv(r.book).split('\r\n')[1].endsWith('5000,500,300'));
+  const text = K.report(rec, K.nameIn(r.book));
+  assert.ok(text.includes('補正+200') && text.includes('差 500点を、全員で均等に分けて補正しました') && text.includes('精算'));
+  assert.equal(K.ranking(r.book.list, false)[0].sum, 1800);
+});
+
+test('確定した記録を直して差が変わると、補正は消える。差が変わらなければ残る', () => {
+  const rec = settled(ending([3000, 3000], [1000, 4500]), { how: 'one', p: 'id0xx' }).book.list[0], u = K.unpack(rec), out = u.log.find((e) => e.k === 'out');
+  const cut = K.pack(K.editEntry(u, out.n, 1200), rec.t1);
+  assert.equal(cut.c, undefined);
+  assert.equal(K.review(cut).rest, 300);
+  const again = K.pack(K.setFix(K.unpack(cut), 'even', null, 2e12), rec.t1);
+  assert.equal(K.review(again).rest, 0);
+  assert.deepEqual(K.pack(K.setHead(K.setLimit(u, 'id0xx', 9000, 2e12), { name: '変えた' }), rec.t1).c, rec.c);
+  assert.equal(K.pack(K.setFix(u, null), rec.t1).c, undefined);
+});
+
+test('補正のない古い記録も読める。壊れた補正は、それだけを外して記録は残す', () => {
+  const rec = settled(ending([3000, 3000], [1000, 4500]), null).book.list[0];
+  assert.equal('c' in rec, false);
+  assert.equal(K.review(rec).rest, 500);
+  const book = (r) => JSON.stringify(Object.assign(K.newBook(), { roster: [], list: [r] }));
+  assert.deepEqual(K.readBook(book(rec)).list, [rec]);
+  for (const c of [5, [], [0, 0, []], [0, 0, [[0, 400]]], [0, 2, [[0, 500]]], [0, 0, [[9, 500]]], [0, 0, [[0, 250], [0, 250]]], [0, 0, [[0, 500.5]]], null]) assert.deepEqual(K.readBook(book(Object.assign({}, rec, { c }))).list, [rec]);
+  assert.equal(K.readBook(book(Object.assign({}, rec, { c: [0, 1, [[0, 500]]] }))).list[0].c[2][0][1], 500);
+});
+
+test('補正の確定は1回の保存で行う。見せた分け方と入力が違うときは確定しない。2度押しても1件', () => {
+  const s = ending([3000, 3000], [1000, 4500]), st = drawer(), v = K.split(K.closed(s.session, s.session.draft, 5), 'even');
+  const other = K.change(s, K.setDraft, 'id0xx', 1100);
+  const no = K.finish(other, st, 'k', other.session.draft, 2e12, { how: 'even', v });
+  assert.equal(no.error, 'changed'); assert.equal(no.save, other); assert.equal(st.m.size, 0);
+  const ok = K.finish(s, st, 'k', s.session.draft, 2e12, { how: 'even', v });
+  assert.equal(ok.error, null); assert.equal(ok.save.session, null);
+  assert.equal(K.finish(ok.save, st, 'k', {}, 2e12, { how: 'even', v }).error, 'locked');
+  // 保管まで書いたあと、消す前に閉じられたとき：開いたままのセッションは片付き、記録は1件のまま
+  const list = K.readBook(st.getItem('k')).list;
+  assert.equal(list.length, 1); assert.ok(list[0].c);
+  assert.equal(K.recover(s, K.readBook(st.getItem('k'))).session, null);
 });

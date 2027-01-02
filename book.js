@@ -11,12 +11,13 @@
     const KEY = `${host.key}.book`, store = { getItem: (k) => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) };
     const TABS = [['now', 'セッション'], ['list', '記録'], ['rank', '通算'], ['names', '名簿']];
     const BY = { app: 'アプリで精算', chip: 'チップで精算' };
+    const MARK = { app: 'アプリ', chip: 'チップ' };
     const END = { stop: 'STOP', max: 'MAX', stage: '激アツ', lose: '没収', reverse: '逆払い' };
     const KIND = { in: 'バイイン', out: 'アウト' };
     const WARN = { low: '残りわずか', over: '上限に到達' };
     const TWICE = 'チップを渡したのにアプリで精算を選ぶと、二重に計算されます。';
     const KEEP = '記録は端末の中だけに保存されます。ブラウザのデータを消すと失われます。';
-    const ERR = { store: 'この端末に保存できませんでした。入力は残っています', broken: '保管した記録を読めないため、書き込みを止めています', full: '記録がいっぱいで、これ以上追加できません' };
+    const ERR = { store: 'この端末に保存できませんでした。入力は残っています', broken: '保管した記録を読めないため、書き込みを止めています', full: '記録がいっぱいで、これ以上追加できません', changed: '入力が変わりました。もう一度確かめてください' };
     const NAME_ERR = { empty: '名前を入れてください', duplicate: '同じ名前の人がいます', full: `名簿は${C.people.roster}人までです`, missing: 'その人は名簿にいません' };
 
     /* ---- 保管（名簿と終わったセッション）。使うときに読み、ほかのタブが変えていたら読み直す ---- */
@@ -47,6 +48,12 @@
       try { store.setItem(PICK, JSON.stringify([...chosen])); } catch (e) { /* 保存できなくても、閉じるまでは使える */ }
     }
 
+    /* 途中の画面の見せ方（'rows' 一覧・'cards' カード）。選ぶまでは人数で決め、選んだあとはそれを覚える */
+    const VIEW = `${host.key}.view`;
+    let shape = null;
+    try { const x = store.getItem(VIEW); if (x === 'rows' || x === 'cards') shape = x; } catch (e) { /* 読めないときは、人数で決める */ }
+    const shapeOf = (s) => shape || (s.players.length >= C.listFrom ? 'rows' : 'cards');
+
     const session = () => host.save.session;
     const day = (d) => d.replace(/-0?/g, '/');
     const clock = (t) => { const d = new Date(t); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
@@ -57,7 +64,7 @@
     const nameOf = () => K.nameIn(load());
     const todayOf = () => K.dayOf(new Date());
 
-    let at = { p: 'now' }, form = null, undo = null, undoTimer = 0, picked = null, sheet = null, span = 'all', onlyFlip = false, lines = [], probe = null;
+    let at = { p: 'now' }, form = null, picked = null, sheet = null, span = 'all', onlyFlip = false, lines = [], probe = null;
 
     /* ================================================================
      * 金額の入力。早押しは足し算、数字は打ち直し
@@ -89,7 +96,7 @@
     }
     let typing = null;      // 開いている数字ボタン。キーボードの数字でも打てるようにする
     document.addEventListener('keydown', (e) => {
-      if (!typing || !typing.el.isConnected || e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+      if (!typing || !typing.el.isConnected || (!modal.hidden && box.contains(typing.el)) || e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
       if (/^\d$/.test(e.key)) typing.press(e.key); else if (e.key === 'Backspace') { e.preventDefault(); typing.press('back'); }
     });
     /** 金額を1つ聞く。o: { title, ok, value, min, none: 「なし」も選べる, hint(値), fn(値) } */
@@ -127,17 +134,55 @@
       host.put(next);
       return true;
     }
-    function snack(name, text, n) {
-      undo = { name, text, n };
-      clearTimeout(undoTimer);
-      undoTimer = setTimeout(() => { undo = null; drawUndo(); }, 8000);
+    /* ---- 取り消し。バイインとアウトを、新しい順に UNDO 件まで1件ずつ戻せる ---- */
+    const UNDO = 5, SHOW = 8000;
+    let undos = [], undoOn = false, undoTimer = 0;      // { s: セッションの id, e: 入れたときの記録 }。新しい順
+    /** 手で直した・消した記録は、取り消さない。ほかのタブで変わっていないかも、ここで確かめる */
+    function undoable({ s, e }) {
+      const x = session() && session().id === s && session().log.find((y) => y.n === e.n);
+      return !!x && ['t', 'k', 'p', 'v'].every((k) => x[k] === e[k]);
     }
+    const prune = () => { undos = undos.filter(undoable); };
+    function showUndo() {
+      undoOn = true;
+      clearTimeout(undoTimer);
+      undoTimer = setTimeout(() => { undoOn = false; drawUndo(); }, SHOW);
+    }
+    /** 今入れた記録を、取り消せるようにする */
+    function snack() {
+      prune();
+      undos = [{ s: session().id, e: session().log.at(-1) }].concat(undos).slice(0, UNDO);
+      showUndo();
+    }
+    const undoText = (e) => `${e.k === 'in' ? '＋バイイン' : 'アウト'} ${fmt(e.v)}`;
     function drawUndo() {
-      const el = $('bookUndo'), was = el.hidden;
-      el.hidden = !undo || !session() || at.p !== 'now';
+      const el = $('bookUndo'), was = el.hidden ? null : el.dataset.n;
+      prune();
+      el.hidden = !undoOn || !undos.length || at.p !== 'now';
+      area.classList.toggle('snacked', !el.hidden);
       if (el.hidden) return;
-      el.innerHTML = `<span><b>${esc(undo.name)}</b><b>${undo.text}</b></span>${btn('undo', '元に戻す', 'bk-undo')}`;
-      if (was) motion(el, [{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], 200);
+      const { e } = undos[0], rest = undos.length - 1;
+      el.dataset.n = e.n;
+      el.innerHTML = `<span><b>${esc(session().players.find((x) => x.id === e.p).name)}</b><b>${undoText(e)}</b><small>${clock(e.t)}${rest ? `・ほかに${rest}件戻せます` : ''}</small></span>${btn('undo', '元に戻す', 'bk-undo')}`;
+      if (was !== String(e.n)) motion(el, [{ opacity: was === null ? 0 : 0.35, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], 200);
+    }
+
+    /* ---- 連打よけ。「＋バイイン」を入れた人のボタンだけ、HOLD ミリ秒は受け付けない ---- */
+    const HOLD = 800, held = new Map();      // 名簿の id → また押せるようになる時刻
+    const holding = (pid) => performance.now() < (held.get(pid) || 0);
+    const buyText = (pid) => (holding(pid) ? '✓ 追加' : `＋${shapeOf(session()) === 'rows' ? '' : 'バイイン '}<b>${fmt(session().buy)}</b>`);
+    const buyBtn = (pid) => btn('buy', buyText(pid), `bk-buy${holding(pid) ? ' done' : ''}`, ` data-p="${pid}" data-fit="${shapeOf(session()) === 'rows' ? 8 : 10}"${holding(pid) ? ' aria-disabled="true"' : ''}`);
+    function hold(pid) {
+      held.set(pid, performance.now() + HOLD);
+      setTimeout(() => {      // そのボタンだけを元に戻す。画面は作り直さない
+        const x = session() && !holding(pid) && area.querySelector(`[data-do=buy][data-p="${pid}"]`);
+        if (!x) return;
+        x.innerHTML = buyText(pid);
+        x.classList.remove('done');
+        x.removeAttribute('aria-disabled');
+        x.style.fontSize = '';
+        fitAll(x.parentNode);
+      }, HOLD + 20);
     }
     /** バイイン。上限を超えるときは、確かめてから入れる */
     function buyIn(pid, v) {
@@ -146,7 +191,8 @@
       if (!x) return render();
       const go = () => {
         if (!act(K.addIn, pid, v, Date.now())) { toast(ERR.full, true); return; }
-        snack(x.name, `＋バイイン ${fmt(v)}`, session().log.at(-1).n);
+        hold(pid);
+        snack();
         refresh();
       };
       const over = K.overBy(s, pid, v), r = K.rowOf(s, pid);
@@ -163,7 +209,7 @@
         fn(v) {
           if (K.playingNow(host.save, pid)) return toast(busyTell(x), true);
           if (!act(K.addOut, pid, v, Date.now())) return toast(ERR.full, true);
-          snack(x.name, `アウト ${fmt(v)}`, session().log.at(-1).n);
+          snack();
           refresh();
         },
       });
@@ -175,13 +221,44 @@
     const look = (id) => { if (id === null) return session(); const r = recordOf(id); return r ? K.unpack(r) : null; };
     /** 記録を変える。保管した記録は、確かめてから変える */
     function amend(id, title, fn, said) {
-      if (id === null) { if (act(fn)) { undo = null; toast(said); } refresh(); return; }      // 直したあとは、前の額の「元に戻す」を残さない
+      if (id === null) return apply(id, fn, said);
       const now = look(id);
       if (!now || fn(now) === now) return;
-      ask('確定した記録を変えますか？', `${title}。収支と通算も変わります。`, '変える', () => {
-        if (write((b) => { const r = b.list.find((x) => x.id === id), s = r && K.unpack(r), n = s && fn(s); return !s || n === s ? b : K.putRecord(b, K.pack(n, r.t1)); })) toast(said);
-        refresh();
+      const lost = now.fix && !K.fixFits(fn(now)) ? '差が変わるので、補正は消えます。差の分け方は、もう一度選べます。' : '';
+      ask('確定した記録を変えますか？', `${title}。収支と通算も変わります。${lost}`, '変える', () => apply(id, fn, lost ? `${said}。補正は消えました` : said));
+    }
+    function apply(id, fn, said) {
+      if (id === null) { if (act(fn)) { prune(); toast(said); } }      // 直した記録と消した記録だけを、「元に戻す」から外す
+      else if (write((b) => { const r = b.list.find((x) => x.id === id), s = r && K.unpack(r), n = s && fn(s); return !s || n === s ? b : K.putRecord(b, K.pack(n, r.t1)); })) toast(said);
+      refresh();
+    }
+    /** フリップの精算方法を変える。変える前に、全員の収支がどう変わるかを見せる */
+    function changeWay(id, n, v) {
+      const live = id === null, fn = (s) => K.setBy(s, n, v), name = live ? null : nameOf(), body = () => {
+        if (live) host.fresh();
+        const s = look(id), z = s && fn(s);
+        if (!s || z === s) return '';
+        const after = new Map(K.tally(z).rows.map((x) => [x.id, x])), rows = K.tally(s).rows.map((x) => ({ x, y: after.get(x.id), d: after.get(x.id).net - x.net })), yet = live && rows.some(({ x, d }) => d && !x.gone);
+        return `<ul class="bk-moves">${rows.filter((r) => r.d).concat(rows.filter((r) => !r.d)).map(({ x, y, d }) => `<li class="${d ? '' : 'same'}"><b>${esc(live ? x.name : name(x.id, x.name))}</b>${d ? money(d) : '<span>変わりません</span>'}${d ? `<small>${live && !x.gone ? 'アウト前' : `収支 ${signed(x.net)} → ${signed(y.net)}`}</small>` : ''}</li>`).join('')}</ul>
+          <p class="note">${yet ? '「アウト前」の人は、アウトしたときの収支と負け可能額の残りが、この額だけ変わります。' : live ? '' : '確定した記録なので、通算も変わります。'}${v === 'app' ? TWICE : ''}</p>`;
+      };
+      const seen = body(), el = document.createElement('div');
+      if (!seen) return refresh();
+      el.innerHTML = seen;
+      ask(`精算方法を「${MARK[v]}」に\n変えますか？`, el, '変える', () => { if (body() === seen) apply(id, fn, `${BY[v]}にしました`); else { toast(ERR.changed, true); refresh(); } }, false, { calm: live });
+      fitAll(el);
+    }
+
+    /** 保管した記録の差を補正する（fix が null なら、補正をやめる） */
+    function fixRecord(id, fix) {
+      let bad = false;
+      const ok = write((b) => {
+        const r = b.list.find((x) => x.id === id), n = r && K.setFix(K.unpack(r), fix && fix.how, fix && fix.p, Date.now(), fix && fix.v);
+        bad = !n;
+        return n ? K.putRecord(b, K.pack(n, r.t1)) : b;
       });
+      if (bad) toast(ERR.changed, true); else if (ok) { host.closeModals(); toast(fix ? '差を補正しました' : '補正をやめました'); }
+      refresh();
     }
 
     /** 記録した額を直す。バイインを0にしたら、その記録を消す */
@@ -200,7 +277,8 @@
       });
     }
 
-    function personSheet(id, pid) {
+    function personSheet(o) {
+      const { id, p: pid } = o;
       const s = look(id), r = s && K.rowOf(s, pid);
       if (!r) return null;
       const live = id === null, name = live ? r.name : nameOf()(pid, r.name), key = live ? '' : ` data-id="${id}"`, who = ` data-p="${pid}"${key}`, names = (x) => { const y = s.players.find((z) => z.id === x); return live ? y.name : nameOf()(x, y.name); };
@@ -208,24 +286,28 @@
         const t = `<time>${clock(e.t)}</time>`, n = ` data-n="${e.n}"${who}`;
         if (e.k === 'limit') return `<li class="lim">${t}<span>負け可能額 ${e.from === null ? 'なし' : fmt(e.from)}→${e.to === null ? 'なし' : fmt(e.to)}</span></li>`;
         if (e.k === 'flip') {
-          const d = K.flipRows(e).find((x) => x[0] === pid)[1], mate = e.w === pid ? '回した' : `${esc(names(e.w))} に払った`;
-          return `<li class="flip">${t}<span>フリップ<small>${e.w !== pid && d > 0 ? `${esc(names(e.w))} から受け取った` : mate}・${END[e.r]}</small></span><b>${money(d)}</b><div class="seg bk-by" role="group" aria-label="精算方法">${['app', 'chip'].map((k) => `<button type="button" data-do="by" data-v="${k}"${n} aria-pressed="${e.by === k}">${BY[k]}</button>`).join('')}</div></li>`;
+          const all = K.flipRows(e), d = all.find((x) => x[0] === pid)[1], open = o.open === e.n, did = (x, v) => (x === e.w ? '回した' : v > 0 ? '受け取った' : v < 0 ? '払った' : '支払いなし');
+          const more = open ? `<div class="bk-more"><ul>${all.map(([x, v]) => `<li><small>${did(x, v)}${v || x === e.w ? '人' : ''}</small><b>${esc(names(x))}</b>${money(v)}</li>`).join('')}</ul>
+            <div class="seg bk-by" role="group" aria-label="精算方法">${['app', 'chip'].map((k) => `<button type="button" data-do="by" data-v="${k}"${n} aria-pressed="${e.by === k}">${BY[k]}</button>`).join('')}</div></div>` : '';
+          return `<li class="flip"><button type="button" class="bk-flip" data-do="flip" data-n="${e.n}" aria-expanded="${open}">${t}<span>${did(pid, d)}<em class="${e.by}">${MARK[e.by]}</em><small>${END[e.r]}・${e.w === pid ? `<u>${e.o.length === 1 ? esc(names(e.o[0])) : `${e.o.length}人`}</u>が相手` : `<u>${esc(names(e.w))}</u>が回した`}</small></span><b data-fit>${money(d)}</b><i aria-hidden="true"></i></button>${more}</li>`;
         }
         return `<li class="io"><button type="button" class="bk-line" data-do="edit"${n}>${t}<span>${KIND[e.k]}</span><b>${fmt(e.v)}</b><i>直す</i></button>${btn('del', '×', 'bk-mini x', `${n} aria-label="この記録を消す"`)}${e.over ? `<em class="bk-over">上限超過 ${fmt(e.over)}</em>` : ''}</li>`;
       };
       const pick = (...k) => log.filter((e) => k.includes(e.k)).map(row).join(''), cash = pick('in', 'out'), flips = pick('flip'), limits = pick('limit');
       return {
         title: name,
-        html: `<dl class="bk-four">${four(r)}</dl>${limitLine(r)}
+        html: `<dl class="bk-four">${four(r, false, live)}</dl>${limitLine(r)}
           <h3>バイインとアウト</h3><ol class="bk-log">${cash || '<li class="empty">まだ記録がありません。</li>'}</ol>
           <div class="bk-two">${btn(live ? 'buyOther' : 'addIn', live ? '別の額でバイイン' : 'バイインを足す', 'plain', who)}${btn(live ? 'out' : 'addOut', live ? 'アウト' : 'アウトを足す', 'plain', who)}</div>
-          ${flips ? `<h3>フリップ</h3><ol class="bk-log">${flips}</ol><p class="note">精算方法は、そのゲームの全員に反映します。${TWICE}</p>` : ''}
+          ${flips ? `<h3>フリップ</h3><ol class="bk-log">${flips}</ol><p class="note">押すと、内訳と精算方法を出します。精算方法は、そのゲームの全員に反映します。</p>` : ''}
+          ${r.fix ? `<h3>補正</h3><ol class="bk-log"><li><time>${clock(s.fix.t)}</time><span>差 ${fmt(K.tally(s).diff)}点の補正<small>${s.fix.how === 'one' ? 'この人につけた分' : '全員で均等に分けた分'}。収支に入っています</small></span><b>${money(r.fix)}</b></li></ol>` : ''}
           <h3>負け可能額</h3>${btn('limit', `負け可能額を変える（今は${r.limit === null ? 'なし' : fmt(r.limit)}）`, 'plain', who)}${limits ? `<ol class="bk-log">${limits}</ol>` : ''}
           ${live && !K.inUse(s, pid) && s.players.length > C.people.min ? btn('drop', 'セッションから外す', 'reset', who) : ''}`,
       };
     }
-    /** バイイン・アウト・フリップ・収支の4つ。fix：記録のあるバイインとアウトは、押して直せるボタンにする */
-    const four = (r, fix) => [['バイイン', fmt(r.in), '', 'in', r.ins], ['アウト', fmt(r.out), '', 'out', r.outs], ['フリップ', signed(r.flip), tone(r.flip)], ['収支', signed(r.net), tone(r.net)]].map(([n, v, c, k, has]) => (fix && has
+    /** バイイン・アウト・フリップ・収支の4つ。fix：記録のあるバイインとアウトは、押して直せるボタンにする。
+     *  live：途中のセッション。アウトするまでは収支が決まらないので「—」にする */
+    const four = (r, fix, live) => [['バイイン', fmt(r.in), '', 'in', r.ins], ['アウト', fmt(r.out), '', 'out', r.outs], ['フリップ', signed(r.flip), tone(r.flip)], live && !r.gone ? ['収支', '—', 'off'] : ['収支', signed(r.net), tone(r.net)]].map(([n, v, c, k, has]) => (fix && has
       ? `<div class="fix"><dt class="pen">${n}</dt><dd><button type="button" data-do="fix" data-k="${k}" data-p="${r.id}" aria-label="${n} ${v} を直す" data-fit>${v}</button></dd></div>`
       : `<div><dt>${n}</dt><dd class="${c || ''}" data-fit>${v}</dd></div>`)).join('');
     const limitLine = (r) => `${r.chip ? `<p class="note">チップで精算したフリップ ${signed(r.chip)}（アウトに含まれるので、収支には足していません）</p>` : ''}${r.left === null ? '' : `<p class="bk-rest ${r.level || ''}">負け可能額の残り <b>${left(r.left)}</b>／${fmt(r.limit)}${r.level ? `<em>${WARN[r.level]}</em>` : ''}</p>`}`;
@@ -251,6 +333,7 @@
       head.innerHTML = sub ? `${btn('back', '‹ 戻る', 'bk-back')}<h2>${v.title}</h2>` : '';
       typing = null;
       area.innerHTML = `${host.stored ? '' : '<p class="bk-alert">この端末に保存できていません。記録はこの画面の中だけに残っています。閉じる前に、画面を控えてください。</p>'}${broken ? `<div class="bk-alert">保管した記録を読めません。上書きしないように、書き込みを止めています。<div class="bk-two">${btn('copyRaw', '中身をコピー')}${btn('renew', '新しく始める')}</div></div>` : ''}${v.html}`;
+      area.classList.toggle('rows', !!v.rows);
       if (v.pad) area.parentNode.dataset.pad = '1'; else delete area.parentNode.dataset.pad;
       $('bookPad').replaceChildren(...(v.pad ? [v.pad] : []));
       bar.innerHTML = v.bar || '';
@@ -261,15 +344,16 @@
       drawUndo();
       host.syncBack();
     }
-    /** はみ出す数字と名前だけを縮める。先にまとめて測り、あとでまとめて変える */
+    /** はみ出す数字と名前だけを縮める。先にまとめて測り、あとでまとめて変える。data-fit に数字があれば、その大きさまで縮める */
     function fitAll(el) {
+      const least = (x) => Number(x.dataset.fit) || (x.tagName === 'DD' ? 1 : 10);
       for (const x of el.querySelectorAll('.seg')) slideTo(x);
       let wide = [...el.querySelectorAll('[data-fit]')].filter((x) => x.scrollWidth > x.clientWidth);
       // 端末によっては文字の幅が大きさどおりに縮まないので、入るまで何回か見直す。名前は読める大きさまでにして、それでも入らなければ「…」にする
       for (let i = 0; i < 4 && wide.length; i++) {
         const size = wide.map((x) => [x, parseFloat(getComputedStyle(x).fontSize) * (x.clientWidth / x.scrollWidth) * 0.98]);
-        for (const [x, v] of size) if (v) x.style.fontSize = `${Math.max(x.tagName === 'DD' ? 1 : 10, Math.floor(v * 10) / 10)}px`;
-        wide = wide.filter((x) => x.scrollWidth > x.clientWidth && parseFloat(x.style.fontSize) > 10);
+        for (const [x, v] of size) if (v) x.style.fontSize = `${Math.max(least(x), Math.floor(v * 10) / 10)}px`;
+        wide = wide.filter((x) => x.scrollWidth > x.clientWidth && parseFloat(x.style.fontSize) > Math.min(10, least(x)));
       }
     }
     function refresh() { render(true); if (sheet && !modal.hidden) drawSheet(true); }
@@ -287,22 +371,31 @@
 
     /* ---- 途中 ---- */
     function pageLive() {
-      const s = session(), t = K.tally(s), on = L.flipOn(host.save.flip.game);
-      const card = (r) => {
-        const d = ` data-p="${r.id}"`;
-        return `<li class="bk-card ${r.level || ''}${r.gone ? ' gone' : ''}">
-          <button type="button" class="bk-top" data-do="who"${d}><b data-fit>${esc(r.name)}</b>${r.gone ? '<i>抜けた</i>' : ''}<span>${r.left === null ? '<small>上限なし</small>' : `<small>${r.level ? `<em>${WARN[r.level]}</em>` : '負け可能額の'}残り</small><b>${left(r.left)}</b>`}</span></button>
-          <dl class="bk-four">${four(r, true)}</dl>
-          <div class="bk-acts">${btn('buy', `＋バイイン <b>${fmt(s.buy)}</b>`, 'bk-buy', `${d} data-fit`)}${btn('buyOther', '別の額', 'plain', d)}${r.gone ? btn('who', '記録', 'plain', d) : btn('out', 'アウト', 'plain', d)}</div></li>`;
-      };
-      const diff = t.diff;
+      const s = session(), t = K.tally(s), on = L.flipOn(host.save.flip.game), view = shapeOf(s), rows = view === 'rows';
+      const tip = on && !(rows && K.counts(host.save)) ? `<p class="bk-tip slim">フリップのゲーム中です。${K.counts(host.save) ? '結果が決まると、ここに反映します' : 'セッションの前に始めたゲームなので、反映しません'}</p>` : '';
       return {
-        html: `<button type="button" class="bk-sum" data-do="session"><span><b data-fit>${esc(s.name) || 'セッション中'}</b><small>${day(s.date)}・${clock(s.start)}開始・${s.players.length}人・${BY[s.by]}</small></span><i>設定 ›</i></button>
-          <dl class="bk-all"><div><dt>バイイン合計</dt><dd data-fit>${fmt(t.in)}</dd></div><div><dt>アウト合計</dt><dd data-fit>${fmt(t.out)}</dd></div><div><dt>差</dt><dd data-fit>${fmt(diff)}</dd></div></dl>
-          ${on ? `<p class="bk-tip slim">フリップのゲーム中です。${K.counts(host.save) ? '結果が決まると、ここに反映します' : 'セッションの前に始めたゲームなので、反映しません'}</p>` : ''}
-          <div class="bk-foot">${t.rows.some((r) => r.ins || r.outs) ? '<p class="note"><span class="pen"></span>バイインとアウトは、額を押すと直せます。</p>' : ''}<ul class="bk-cards">${t.rows.map(card).join('')}</ul></div>`,
+        rows,
+        html: `<div class="bk-top2"><button type="button" class="bk-sum" data-do="session"><span><b data-fit>${esc(s.name) || 'セッション中'}</b><small>${rows && on && K.counts(host.save) ? '<em>フリップのゲーム中</em>' : `<span class="d">${day(s.date)}・</span><span class="t">${clock(s.start)}開始・</span>${s.players.length}人・${BY[s.by]}`}</small></span><i>設定 ›</i></button>
+          <div class="seg bk-view" role="group" aria-label="見せ方">${[['rows', '一覧'], ['cards', 'カード']].map(([k, n]) => `<button type="button" data-do="view" data-v="${k}" aria-pressed="${view === k}">${n}</button>`).join('')}</div></div>
+          ${rows ? `<p class="bk-line1" data-fit="8"><span>バイイン <b>${fmt(t.in)}</b></span><span>アウト <b>${fmt(t.out)}</b></span><span>場に残り <b class="${t.diff < 0 ? 'down' : ''}">${left(t.diff)}</b></span></p>${tip}${rowList(t)}`
+            : `<dl class="bk-all"><div><dt>バイイン合計</dt><dd data-fit>${fmt(t.in)}</dd></div><div><dt>アウト合計</dt><dd data-fit>${fmt(t.out)}</dd></div><div><dt>場に残っている点数</dt><dd class="${t.diff < 0 ? 'down' : ''}" data-fit>${left(t.diff)}</dd></div></dl>${tip}
+          <div class="bk-foot">${t.rows.some((r) => r.ins || r.outs) ? '<p class="note"><span class="pen"></span>バイインとアウトは、額を押すと直せます。</p>' : ''}<ul class="bk-cards">${t.rows.map(card).join('')}</ul></div>`}`,
         bar: `${btn('join', '途中参加', 'plain', s.players.length >= C.people.max ? ' disabled' : '')}${btn('finish', '終了する', 'plain bk-go')}`,
       };
+    }
+    function card(r) {
+      const d = ` data-p="${r.id}"`;
+      return `<li class="bk-card ${r.level || ''}${r.gone ? ' gone' : ''}">
+          <button type="button" class="bk-top" data-do="who"${d}><b data-fit>${esc(r.name)}</b>${r.gone ? '<i>抜けた</i>' : ''}<span>${r.left === null ? '<small>上限なし</small>' : `<small>${r.level ? `<em>${WARN[r.level]}</em>` : '負け可能額の'}残り</small><b>${left(r.left)}</b>`}</span></button>
+          <dl class="bk-four">${four(r, true, true)}</dl>
+          <div class="bk-acts">${buyBtn(r.id)}${btn('buyOther', '別の額', 'plain', d)}${r.gone ? btn('who', '記録', 'plain', d) : btn('out', 'アウト', 'plain', d)}</div></li>`;
+    }
+    /** 一覧：1人1行。行を押すと、その人の画面が開く。アウトした人は下にまとめて、収支を出す */
+    function rowList(t) {
+      const line = (r) => `<li class="${r.level || ''}"><button type="button" data-do="who" data-p="${r.id}"><span class="nm"><b data-fit>${esc(r.name)}</b><small class="io"><span><i data-fit="8">バイイン ${fmt(r.in)}</i><i data-fit="8">フリップ ${signed(r.flip)}</i></span></small></span>
+          <span class="rm">${r.left === null ? '<small>上限なし</small>' : `<small>${r.level ? `<em>${WARN[r.level]}</em>` : '残り'}</small><b>${left(r.left)}</b>`}</span>${r.gone ? `<span class="nt"><small>収支</small><b class="${tone(r.net) || 'zero'}" data-fit>${signed(r.net)}</b></span>` : ''}</button>${r.gone ? '' : buyBtn(r.id)}</li>`;
+      const here = t.rows.filter((r) => !r.gone), gone = t.rows.filter((r) => r.gone);
+      return `${here.length ? `<ul class="bk-rows">${here.map(line).join('')}</ul>` : ''}${gone.length ? `<h3 class="bk-gone">アウトした人（${gone.length}人）</h3><ul class="bk-rows gone">${gone.map(line).join('')}</ul>` : ''}`;
     }
 
     /* ---- 開始 ---- */
@@ -333,7 +426,7 @@
     function pageFinish() {
       const s = session(), t = K.tally(s), rest = t.rows.filter((r) => !r.gone), d = s.draft;
       if (!rest.some((r) => r.id === picked)) { const x = rest.find((r) => !(r.id in d)) || rest[0]; picked = x ? x.id : null; }
-      const sum = rest.reduce((a, r) => a + (d[r.id] || 0), t.out), left = rest.filter((r) => !(r.id in d)).length;
+      const sum = rest.reduce((a, r) => a + (d[r.id] || 0), t.out);
       const pad = picked && makePad({
         value: d[picked], extra: ['次の人', () => { const i = rest.findIndex((r) => r.id === picked), ring = rest.slice(i + 1).concat(rest.slice(0, i)), x = ring.find((r) => !(r.id in session().draft)) || ring[0]; if (x) { picked = x.id; refresh(); } }],
         change(v) { act(K.setDraft, picked, v); paintFinish(); },
@@ -343,47 +436,54 @@
         html: `<p class="note">${rest.length ? 'まだアウトを入れていない人の額を入れます。0点なら0を押します。バイインの額は「戻る」で直せます。' : '全員アウト済みです。このまま確定できます。'}</p><ul class="bk-fin">${t.rows.map((r) => (r.gone ? `<li><span data-fit>${esc(r.name)}</span><small>アウト済み</small><b>${fmt(r.out)}</b></li>`
           : `<li><button type="button" data-do="fin" data-p="${r.id}" aria-pressed="${r.id === picked}"><span data-fit>${esc(r.name)}</span><small>${r.out ? `前のアウト ${fmt(r.out)}` : ''}</small><b class="${r.id in d ? '' : 'off'}">${r.id in d ? fmt(d[r.id]) : '未入力'}</b></button></li>`)).join('')}</ul>`,
         pad: pad && pad.el,
-        bar: btn('end', left ? `あと${left}人` : '確定する', 'spin', left ? ' disabled' : ''),
+        bar: finishBar(t, rest, d, sum),
         after() { typing = pad || null; const x = area.querySelector('[aria-pressed=true]'); if (x) requestAnimationFrame(() => x.isConnected && x.scrollIntoView({ block: 'nearest' })); },
       };
     }
     const diffText = (a, z) => `<span class="bk-diff ${a === z ? 'good' : 'bad'}"><b>差 ${fmt(a - z)}点${a === z ? '' : `<small>アウトが${a > z ? '足りない' : '多い'}</small>`}</b><small>バイイン ${fmt(a)} − アウト ${fmt(z)}</small></span>`;
+    /** 下のボタン。未入力が最後の1人になったら、差がちょうど0になる額を入れるボタンを出す（マイナスになるときは出さない） */
+    function finishBar(t, rest, d, sum) {
+      const none = rest.filter((r) => !(r.id in d)), x = none[0], v = t.in - sum, last = none.length === 1 && K.amount(v) !== null;
+      return `${last ? btn('fillLast', `<small data-fit>${esc(x.name)}</small><span data-fit>残り${fmt(v)}点を入れる</span>`, 'plain bk-last', ` data-p="${x.id}" data-v="${v}"`) : ''}${btn('end', none.length ? `あと${none.length}人` : '確定する', 'spin', none.length ? ' disabled' : '')}`;
+    }
     /** 数字を打つたびに、全部は作り直さない */
     function paintFinish() {
       const s = session();
       if (!s) return render();
-      const t = K.tally(s), rest = t.rows.filter((r) => !r.gone), d = s.draft, sum = rest.reduce((a, r) => a + (d[r.id] || 0), t.out), left = rest.filter((r) => !(r.id in d)).length, b = area.querySelector('[aria-pressed=true] b');
+      const t = K.tally(s), rest = t.rows.filter((r) => !r.gone), d = s.draft, sum = rest.reduce((a, r) => a + (d[r.id] || 0), t.out), b = area.querySelector('[aria-pressed=true] b');
       if (b) { b.textContent = picked in d ? fmt(d[picked]) : '未入力'; b.classList.toggle('off', !(picked in d)); }
-      const end = bar.querySelector('[data-do=end]');
       head.querySelector('h2').innerHTML = diffText(t.in, sum);
-      end.disabled = left > 0;
-      end.textContent = left ? `あと${left}人` : '確定する';
+      bar.innerHTML = finishBar(t, rest, d, sum);
+      fitAll(bar);
+    }
+    /** 確定する。fix は差の補正（K.finish を参照）。記録と補正は、1回の保存で一緒に書く */
+    function settleUp(fix) {
+      host.fresh();
+      if (!session()) { host.closeModals(); return render(); }
+      const r = K.finish(host.save, store, KEY, session().draft, Date.now(), fix);
+      if (r.error === 'locked') return toast(busyTell(), true);
+      if (r.error) { toast(ERR[r.error] || 'まだ入れていない人がいます', true); return refresh(); }
+      book = r.book; raw = r.raw;
+      undos = [];
+      host.put(r.save);
+      host.closeModals();
+      go('one', { id: r.id, fresh: true });
     }
     function endSession() {
       host.fresh();
       const s = session();
       if (!s) return render();
-      const t = K.tally(s), rest = t.rows.filter((r) => !r.gone), diff = t.in - rest.reduce((a, r) => a + (s.draft[r.id] || 0), t.out);
-      const done = () => {
-        host.fresh();
-        if (!session()) return render();
-        const r = K.finish(host.save, store, KEY, session().draft, Date.now());
-        if (r.error === 'locked') return toast(busyTell(), true);
-        if (r.error) { toast(ERR[r.error] || 'まだ入れていない人がいます', true); return render(); }
-        book = r.book; raw = r.raw;
-        undo = null;
-        host.put(r.save);
-        go('one', { id: r.id, fresh: true });
-      };
       if (L.flipOn(host.save.flip.game)) return toast(busyTell(), true);
-      if (diff) ask(`差が${fmt(diff)}点あります`, `バイイン合計より、アウト合計が${fmt(diff)}点${diff > 0 ? '少ない' : '多い'}状態です。入れた額を確かめてください。このまま確定すると、記録に「差 ${fmt(diff)}点」と残り、精算表は出ません。`, 'ずれたまま確定', done); else done();
+      const c = K.closed(s, s.draft, Date.now());
+      if (!c) { toast('まだ入れていない人がいます', true); return render(); }
+      if (K.tally(c).rest) openSheet('split', { id: null, how: null, p: null }); else settleUp(null);
     }
 
     /* ---- 終わったセッション ---- */
     /** 一覧の1行。on を渡すと、選ぶための行（チェック付き）になる */
     function row(r, act2 = 'one', on) {
       const t = K.review(r), top = t.rows[0], name = nameOf();
-      return `<li><button type="button" data-do="${act2}" data-id="${r.id}"${on === undefined ? '' : ` aria-pressed="${on}"`}>${on === undefined ? '' : '<i class="ck" aria-hidden="true"></i>'}<span class="what"><b>${day(r.d)}<small>${t.rows.length}人</small></b>${r.n ? `<small>${esc(r.n)}</small>` : ''}${t.diff ? `<em>差 ${fmt(t.diff)}点</em>` : ''}</span><span class="win"><small>${top.net > 0 ? `勝ち ${esc(name(top.id, top.name))}` : '勝った人なし'}</small>${money(top.net, 'n')}</span></button></li>`;
+      return `<li><button type="button" data-do="${act2}" data-id="${r.id}"${on === undefined ? '' : ` aria-pressed="${on}"`}>${on === undefined ? '' : '<i class="ck" aria-hidden="true"></i>'}<span class="what"><b>${day(r.d)}<small>${t.rows.length}人</small></b>${r.n ? `<small>${esc(r.n)}</small>` : ''}${t.rest ? `<em>差 ${fmt(t.rest)}点</em>` : t.fix ? `<em class="ok">差 ${fmt(t.diff)}点を補正</em>` : ''}</span><span class="win"><small>${top.net > 0 ? `勝ち ${esc(name(top.id, top.name))}` : '勝った人なし'}</small>${money(top.net, 'n')}</span></button></li>`;
     }
     const rowsOf = (list, act2, set) => `<ul class="bk-list">${list.slice().reverse().map((r) => row(r, act2, set && set.has(r.id))).join('')}</ul>`;
     /** 1行を押すたびに、一覧を全部は作り直さない */
@@ -410,12 +510,13 @@
     }
     function pageOne() {
       const r = recordOf(at.id), t = K.review(r), name = nameOf(), who = (id) => esc(name(id, (t.rows.find((x) => x.id === id) || {}).name));
-      const pays = t.diff ? null : K.settle(t.rows.map((x) => ({ id: x.id, v: x.net })));
+      const pays = t.rest ? null : K.settle(t.rows.map((x) => ({ id: x.id, v: x.net })));
       return {
         title: `${day(r.d)}${r.n ? `　${esc(r.n)}` : ''}`,
-        html: `<p class="note"><span class="pen"></span>人を押すと、バイインとアウトを直せます。</p><ol class="bk-res">${t.rows.map((x, i) => `<li><button type="button" data-do="who" data-p="${x.id}" data-id="${r.id}"><i>${i + 1}</i><b data-fit>${who(x.id)}</b>${money(x.net, 'n')}<small>${[`<em class="pen">バイイン</em> ${fmt(x.in)}`, `<em class="pen">アウト</em> ${fmt(x.out)}`, ...(x.chip && !x.flip ? [] : [`フリップ ${signed(x.flip)}`]), ...(x.chip ? [`フリップ（チップ精算）${signed(x.chip)}`] : [])].map((y) => `<span>${y}</span>`).join('')}</small></button></li>`).join('')}</ol>
+        html: `<p class="note"><span class="pen"></span>人を押すと、バイインとアウトを直せます。</p><ol class="bk-res">${t.rows.map((x, i) => `<li><button type="button" data-do="who" data-p="${x.id}" data-id="${r.id}"><i>${i + 1}</i><b data-fit>${who(x.id)}</b>${money(x.net, 'n')}<small>${[`<em class="pen">バイイン</em> ${fmt(x.in)}`, `<em class="pen">アウト</em> ${fmt(x.out)}`, ...(x.chip && !x.flip ? [] : [`フリップ ${signed(x.flip)}`]), ...(x.chip ? [`フリップ（チップ精算）${signed(x.chip)}`] : []), ...(x.fix ? [`補正 ${signed(x.fix)}`] : [])].map((y) => `<span>${y}</span>`).join('')}</small></button></li>`).join('')}</ol>
+          ${t.fix ? `<button type="button" class="bk-sum bk-chose" data-do="split" data-id="${r.id}"><span><b>差 ${fmt(t.diff)}点を補正済み</b><small>${esc(K.fixText(r, name).replace(/^.*?点を、/, ''))}</small></span><i>選び直す ›</i></button>` : ''}
           ${pays ? `<h3>精算表${pays.length ? `（${pays.length}回）` : ''}</h3><ul class="bk-pay">${pays.map((x) => `<li><span data-fit>${who(x.from)}</span><i aria-label="から">→</i><span data-fit>${who(x.to)}</span><b>${fmt(x.v)}</b></li>`).join('') || '<li class="empty">渡す点数はありません。</li>'}</ul>`
-            : `<div class="bk-alert"><b>差 ${fmt(t.diff)}点</b><br>バイイン合計${fmt(t.in)}、アウト合計${fmt(t.out)}です。アウトが${fmt(t.diff)}点${t.diff > 0 ? '足りない' : '多い'}ので、精算表を出せません。人を押して額を直すと、精算表が出ます。</div>`}
+            : `<div class="bk-alert"><b>差 ${fmt(t.diff)}点</b><br>バイイン合計${fmt(t.in)}、アウト合計${fmt(t.out)}です。アウトが${fmt(t.diff)}点${t.diff > 0 ? '足りない' : '多い'}ので、精算表を出せません。人を押して額を直すか、差の分け方を選ぶと、精算表が出ます。${btn('split', '差の分け方を選ぶ', 'plain', ` data-id="${r.id}"`)}</div>`}
           <div class="bk-two">${btn('oneHead', '日付と名前を直す')}${btn('oneDel', 'この記録を消す', 'reset')}</div>${at.fresh && K.needExport(book) ? askExport() : ''}`,
         bar: btn('copyOne', '結果をコピー', 'spin'),
       };
@@ -492,7 +593,34 @@
         choose(chosen);
         return list.length ? { title: '通算に入れるセッション', html: `<p class="note">選んだセッションだけで、順位とグラフを出します。</p>${rowsOf(list, 'pickOne', chosen)}<div class="bk-two bk-foot2">${pickBtns()}</div>` } : null;
       },
-      who: (o) => personSheet(o.id, o.p),
+      who: personSheet,
+      /** 差の分け方。id が null なら終了の画面、そうでなければ保管した記録。how を選ぶと、確定の前に全員の補正額と補正後の収支を見せる */
+      split(o) {
+        const live = o.id === null, now = look(o.id), s = now && (live ? K.closed(now, now.draft, 0) : K.setFix(now, null)), t = s && K.tally(s), d = t && t.diff;
+        if (!d) return null;
+        const name = (x) => esc(live ? x.name : nameOf()(x.id, x.name)), gap = `${fmt(d)}点`;
+        if (!o.how) {
+          const way = (act2, title, text, cls, v) => `<li><button type="button" class="${cls || ''}" data-do="${act2}"${v ? ` data-v="${v}"` : ''}><b>${title}</b><small>${text}</small></button></li>`, off = now.fix;
+          return {
+            title: `差が${gap}あります`,
+            html: `<p class="note">バイイン合計${fmt(t.in)}、アウト合計${fmt(t.out)}で、アウトが${gap}${d > 0 ? '足りません' : '多すぎます'}。どうするか選んでください。</p><ul class="bk-ways">
+              ${live ? way('splitClose', '入力に戻る', '入れた額を確かめて直します') : ''}
+              ${way('splitHow', '全員で均等に分ける', `${C.unit}点単位で${d > 0 ? '足します' : '引きます'}。余りは、収支の高い人から${C.unit}点ずつ`, '', 'even')}
+              ${way('splitHow', '1人につける', `選んだ人の収支${d > 0 ? 'に足します' : 'から引きます'}`, '', 'one')}
+              ${live ? way('splitOff', 'ずれたまま確定', `記録に「差 ${gap}」と残り、精算表は出ません`, 'warn') : off ? way('splitOff', '補正をやめる', `記録に「差 ${gap}」と残り、精算表は出ません`, 'warn') : ''}</ul>`,
+          };
+        }
+        const one = o.how === 'one', fix = new Map(K.split(s, o.how, o.p)), rows = t.rows.slice().sort((a, b) => b.net - a.net), ready = fix.size > 0;
+        o.v = [...fix];
+        const cells = (x) => { const v = fix.get(x.id) || 0; return `<b>${name(x)}</b><span class="${tone(v)}" data-fit>${v ? signed(v) : '—'}</span><span class="n ${tone(x.net + v)}" data-fit>${signed(x.net + v)}</span>`; };
+        return {
+          title: one ? '1人につける' : '全員で均等に分ける',
+          html: `<p class="note">${one ? `差 ${gap}をつける人を選んでください。` : `差 ${gap}を${t.rows.length}人で分けます。`}補正として記録に残ります。</p>
+            <div class="bk-split"><p class="hd">${one ? '<i></i>' : ''}<span>名前</span><span>補正</span><span>補正後の収支</span></p><ul>${rows.map((x) => (one ? `<li><button type="button" data-do="splitWho" data-p="${x.id}" aria-pressed="${x.id === o.p}"><i class="ck" aria-hidden="true"></i>${cells(x)}</button></li>` : `<li><div>${cells(x)}</div></li>`)).join('')}</ul>
+            <p class="ft">${one ? '<i></i>' : ''}<span>合計</span><span data-fit>${ready ? signed(d) : '—'}</span><span data-fit>${signed(t.rows.reduce((a, x) => a + x.net, 0) + (ready ? d : 0))}</span></p></div>
+            <div class="bk-two bk-foot2">${btn('splitHow', '戻る', 'plain')}${btn('splitGo', ready ? (live ? 'この内容で確定' : 'この内容で補正') : '人を選ぶ', 'plain bk-go', ready ? '' : ' disabled')}</div>`,
+        };
+      },
       session() {
         const s = session();
         return s && {
@@ -536,9 +664,11 @@
     function drawSheet(keep) {
       const v = SHEETS[sheet.k](sheet), box2 = modal.firstElementChild;
       if (!v) { if (!modal.hidden) host.closeModals(); return false; }
-      const top = keep ? box2.scrollTop : 0;
+      const top = keep ? box2.scrollTop : 0, on = keep && sheetBox.contains(document.activeElement) && document.activeElement.dataset;
       $('bookTitle').textContent = v.title;
       sheetBox.innerHTML = v.html;
+      const again = on && [...sheetBox.querySelectorAll(`[data-do="${on.do}"]`)].find((x) => x.dataset.n === on.n && x.dataset.p === on.p && x.dataset.v === on.v);
+      if (again) again.focus({ preventScroll: true });      // 描き直しても、選んでいたボタンを見失わない
       fitAll(sheetBox);
       box2.scrollTop = top;
       return true;
@@ -632,9 +762,19 @@
     const DO = {
       back() { go(at.p === 'one' ? (at.fresh ? 'now' : 'list') : at.p === 'wipe' ? 'list' : 'now'); },
       start() { newForm(); go('start'); },
-      undo() { if (!undo) return; const n = undo.n; undo = null; if (act(K.removeEntry, n)) toast('元に戻しました'); refresh(); },
+      undo() {
+        const u = undos[0];
+        if (!u) return;
+        host.fresh();
+        if (!undoable(u)) { refresh(); return toast('その記録は、もう変わっています', true); }      // 見えていたものと違う記録は、戻さない
+        const name = session().players.find((x) => x.id === u.e.p).name;
+        if (!act(K.removeEntry, u.e.n)) return refresh();
+        toast(`${name} の ${undoText(u.e)} を取り消しました`);
+        showUndo();
+        refresh();
+      },
       who(b) { openSheet('who', { id: b.dataset.id || null, p: b.dataset.p }); },
-      buy(b) { if (session()) buyIn(b.dataset.p, session().buy); },
+      buy(b) { const p = b.dataset.p; if (session() && !holding(p) && performance.now() - host.closedAt > 350) buyIn(p, session().buy); },      // 窓を閉じた指の2度目で、下のボタンを押さないように
       buyOther(b) { const p = b.dataset.p, x = session() && session().players.find((y) => y.id === p); if (x) askAmount({ title: `${x.name} のバイイン`, ok: '追加する', min: 1, hint: (v) => { const over = K.overBy(session() || { players: [], log: [] }, p, v); return over ? `上限を${fmt(over)}点超えます` : ''; }, fn: (v) => buyIn(p, v) }); },
       out(b) { cashOut(b.dataset.p); },
       addIn(b) { const { id, p } = b.dataset; askAmount({ title: 'バイインを足す', ok: '足す', min: 1, fn: (v) => amend(id, `バイイン ${fmt(v)} を足します`, (s) => K.addIn(s, p, v, Date.now()), '足しました') }); },
@@ -655,9 +795,15 @@
         const title = `${KIND[e.k]} ${fmt(e.v)} を消します`;
         if (id === null) ask('この記録を消しますか？', title, '消す', () => amend(null, title, (x) => K.removeEntry(x, n), '消しました')); else amend(id, title, (x) => K.removeEntry(x, n), '消しました');
       },
-      by(b) { const { id = null, v } = b.dataset, n = Number(b.dataset.n); amend(id, `このフリップを「${BY[v]}」にします`, (s) => K.setBy(s, n, v), `${BY[v]}にしました`); },
+      flip(b) { const n = Number(b.dataset.n); sheet.open = sheet.open === n ? null : n; drawSheet(true); },
+      by(b) { const { id = null, v } = b.dataset; changeWay(id, Number(b.dataset.n), v); },
       drop(b) { host.fresh(); const next = K.drop(host.save, b.dataset.p); if (next !== host.save) { host.put(next); toast('セッションから外しました'); } host.closeModals(); render(true); },
       session() { openSheet('session'); },
+      view(b) {
+        shape = b.dataset.v;
+        try { store.setItem(VIEW, shape); } catch (e) { /* 保存できなくても、閉じるまでは使える */ }
+        render();
+      },
       setBuy() {
         const old = session().buy;
         askAmount({
@@ -679,6 +825,19 @@
       finish() { if (L.flipOn(host.save.flip.game)) return toast(busyTell(), true); picked = null; go('finish'); },
       fin(b) { picked = b.dataset.p; refresh(); },
       end: endSession,
+      fillLast(b) {      // 画面で見せた額と、今の差が同じときだけ入れる
+        const { p, v } = b.dataset;
+        act((s) => { const t = K.tally(s), rest = t.rows.filter((r) => !r.gone); return rest.every((r) => r.id === p ? !(p in s.draft) : r.id in s.draft) && t.in - rest.reduce((a, r) => a + (s.draft[r.id] || 0), t.out) === Number(v) ? K.setDraft(s, p, Number(v)) : s; });
+        picked = p;
+        refresh();
+      },
+      // 差の分け方
+      split(b) { openSheet('split', { id: b.dataset.id, how: null, p: null }); },
+      splitClose() { host.closeModals(); },
+      splitHow(b) { openSheet('split', { id: sheet.id, how: b.dataset.v || null, p: null }); },
+      splitWho(b) { sheet.p = b.dataset.p; drawSheet(true); },
+      splitOff() { if (sheet.id === null) settleUp(null); else fixRecord(sheet.id, null); },
+      splitGo() { const { id, how, p, v } = sheet; if (id === null) settleUp({ how, p, v }); else fixRecord(id, { how, p, v }); },
       // 開始の画面
       pick(b) {
         const id = b.dataset.p, on = form.pick.includes(id);
@@ -696,7 +855,7 @@
         const b = load(), name = nameOf(), players = form.pick.map((id) => ({ id, name: name(id), limit: limitFor(id) })), next = K.start(host.save, Object.assign({}, form, { date: K.isDate(form.date) ? form.date : todayOf(), players, t: Date.now() }));
         if (next === host.save || !b) return;
         host.put(next);
-        undo = null;
+        undos = [];
         go('now');
         if (!session().seated) toast('フリップの参加者は、次のゲームから替わります');
       },
@@ -731,7 +890,7 @@
           host.fresh();
           const next = session() && session().id === s.id ? K.discard(host.save) : host.save;
           if (next === host.save) { if (session()) toast(busyTell(), true); return refresh(); }
-          undo = null;
+          undos = [];
           host.put(next);
           host.closeModals();
           go('now');

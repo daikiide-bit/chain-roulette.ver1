@@ -1500,17 +1500,79 @@
       return n.map((c) => Math.min(c, sum(n) - c));
     }, null, true);
   });
+  /** 保存した勝負盤の、項目ごとの出現率 */
+  const tableOdds = (g) => {
+    const odds = [];
+    g.table.cells.forEach((k, i) => { const x = odds.find((y) => y.k === k), p = g.table.w[i] / FULL; if (x) x.p += p; else odds.push({ k, p }); });
+    return odds;
+  };
   /** ゲームの今の状態からの平均（1人あたり、基準の何倍か）。保存した盤のマスの幅から計算し、抽選済みの結果は見ない */
   function flipOutlook(g) {
     if (g.stage) return stageMean(g, 'avg');
     const M = cached(`fworth${g.limit}${g.len}${!!g.back}${JSON.stringify(g.table)}`, () => {
-      const odds = [];
-      g.table.cells.forEach((k, i) => { const x = odds.find((y) => y.k === k), p = g.table.w[i] / FULL; if (x) x.p += p; else odds.push({ k, p }); });
+      const odds = tableOdds(g);
       return flipWalk(odds, g.limit, Object.assign(FLIP_ENDS.avg(g.limit, g.len), { hot: stageWorth(g.len, g.limit, 'avg', !g.back).E }));
     });
     if (g.wheel === 'fight') return M[g.shield ? 1 : 0][g.P];
     const t = flipTable(g), next = g.wheel === 'hot' ? stageWorth(g.len, g.limit, 'avg', !g.back).H[1][FS.left] : M[0];
     return sum(t.cells.map((k, i) => (t.w[i] / FULL) * next[flipStep(g.P, false, k, g.limit).P]));
+  }
+
+  /** ゲームの今の状態から、どの P で終わるかの確率。win[P]：回した人が受け取る（STOP・MAX・ステージ終了）、back[P]：逆払い。残りは没収。
+   *  今の状態に確率1を置き、1マスぶんずつ先へ配っていく。まだ終わっていない分が無視できるまで小さくなったら終わり（乱数は使わない）。
+   *  求めるのは確率だけで、抽選済みの結果（pending）は見ない。同じ状態なら、前の計算を使い回す */
+  const ends = new Map();
+  function flipEnds(g) {
+    const n = g.limit, e0 = g.stage, key = [n, g.len, !!g.back, g.wheel, g.P, !!g.shield, e0 ? `${Math.min(FS.rise, e0.t)}/${e0.left}` : '', g.table.cells, g.table.w].join();
+    if (ends.has(key)) return ends.get(key);
+    const row = () => new Float64Array(n + 1), win = row(), back = row(), hot = row();
+    const S = Array.from({ length: FS.rise + 1 }, row);      // S[連チャン数][P]：ステージの中で、当たった直後（残り回数は満タン）の確率
+    /** t 連チャン・残り left 回の状態にある確率 q を、次の当たりか終わりまで進める */
+    const stage = (t, P, q, left) => {
+      const { miss, back: lose, hits } = stageOdds(stageKey(t), g.len, !g.back);
+      let tries = 0, last = 1;      // 当たらずに回す回数の合計と、残りを使い切る確率
+      if (t) for (let i = 0; i < left; i++) { tries += last; last *= miss; } else { tries = 1; last = 0; }
+      win[P] += q * last;
+      back[P] += q * lose * tries;
+      for (const [k, p] of hits) { const to = flipStep(P, false, k, n).P; (to >= n ? win : S[Math.min(FS.rise, t + 1)])[to] += q * p * tries; }
+    };
+    // 勝負盤：A 盾なし、B 盾あり
+    const A = row(), B = row(), put = (M, P, q) => { (P >= n ? win : M)[Math.min(n, P)] += q; };
+    if (e0) { if (e0.t) stage(Math.min(FS.rise, e0.t), g.P, 1, e0.left); else hot[g.P] = 1; }
+    else if (g.wheel === 'fight') put(g.shield ? B : A, g.P, 1);
+    else { const t = flipTable(g); t.cells.forEach((k, i) => put(g.wheel === 'start' ? A : S[1], flipStep(g.P, false, k, n).P, t.w[i] / FULL)); }
+    const odds = tableOdds(g), { from, to, item } = flipRoads(odds.map((x) => x.k), n), of = (k) => sum(odds.filter((x) => x.k === k).map((x) => x.p)), again = Number(FC.again.slice(1));
+    const pStop = of('stop'), pRev = of('reverse'), pLost = of('lose') + pRev, pShield = of('shield'), pHot = of('hot');
+    for (let i = 0, live = sum([...A, ...B]); live > 1e-12 && i < 5000; i++) {
+      for (let P = 1; P < n; P++) {
+        const a = A[P], b = B[P];
+        if (!(a || b)) continue;
+        A[P] = B[P] = 0;
+        let r = 1;
+        for (let e = from[P]; e < from[P + 1]; e++) if (to[e] === P) r -= odds[item[e]].p;
+        // この P に何回とどまるか（x 盾なし、y 盾あり）。P が変わらないマスと、盾の有無の行き来を、まとめて解く
+        const x = (a * r + pLost * b) / (r * r - pShield * pLost), y = (b + pShield * x) / r;
+        win[P] += pStop * (x + y);
+        back[P] += pRev * x;
+        hot[P] += pHot * (x + y);
+        put(B, P + again, pShield * y);
+        for (let e = from[P]; e < from[P + 1]; e++) if (to[e] !== P) { const p = odds[item[e]].p; put(A, to[e], p * x); put(B, to[e], p * y); }
+      }
+      live = sum([...A, ...B]);
+    }
+    // 激アツステージ。点数は減らないので、小さいほうから1回で求まる
+    for (let P = 1; P < n; P++) if (hot[P]) stage(0, P, hot[P], 0);
+    for (let t = 1; t <= FS.rise; t++) for (let P = 1; P < n; P++) if (S[t][P]) stage(t, P, S[t][P], FS.left);
+    const tail = (x) => { for (let P = n - 1; P >= 0; P--) x[P] += x[P + 1]; return x; };      // P 以上で終わる確率にする
+    const out = { win: tail(win), back: tail(back) };
+    if (ends.size > 60) ends.clear();
+    ends.set(key, out);
+    return out;
+  }
+  /** このゲームで払う額が left を超える確率。rev：回す人の、逆払いでの支払い（1人分 × 払う人数 n） */
+  function flipOver(g, left, n, rev) {
+    const P = Math.max(1, Math.floor(left / (g.base * (rev ? n : 1))) + 1);
+    return P > g.limit ? 0 : flipEnds(g)[rev ? 'back' : 'win'][P];
   }
 
   const flipLevel = (P) => FC.levels.filter((x) => P >= x).length;
@@ -2161,7 +2223,7 @@
     BRANCHES, splitOf, branchAt, showTable, showOf, drawSlip, randomSpot, waitsTap, cellGeo, pointerAt, analyze, rewardStats, outlook, totalIf, avgRange, editChain, editSplit,
     stopAngle, indexAt, spinEnd, spinEase, newGame, inProgress, applyCell, themeOf, expectedValue,
     rateTable, rateMeanRange, stepOf, changeRate, editRate, beginRate, commitRate, clearRate,
-    flipTable, flipCell, flipStep, stageStep, stageWorth, stageKey, isStage, flipStage, flipNext, flipRisk, flipStats, flipRange: flipTune.avgRange, flipSpreads: flipTune.works, flipTurnsRange: flipTune.turnsRange, flipOutlook, flipPayers, flipAsk, payFlip, flipCan, flipLeast, flipLevel, flipOn, pickFlip, beginFlip, commitFlip, clearFlip, undoFlip, resetFlip, flipSettings, changeFlip, editFlip, editFight, FLIP_ORDER,
+    flipTable, flipCell, flipStep, stageStep, stageWorth, stageKey, isStage, flipStage, flipNext, flipRisk, flipStats, flipEnds, flipOver, flipRange: flipTune.avgRange, flipSpreads: flipTune.works, flipTurnsRange: flipTune.turnsRange, flipOutlook, flipPayers, flipAsk, payFlip, flipCan, flipLeast, flipLevel, flipOn, pickFlip, beginFlip, commitFlip, clearFlip, undoFlip, resetFlip, flipSettings, changeFlip, editFlip, editFight, FLIP_ORDER,
     newSave, sanitize, beginSpin, commitSpin, nextGame, readNotice, stageOf, changeSettings, resetRecords, clampBase,
   };
 });

@@ -4,6 +4,7 @@
  * ・開いているセッションは save.session（ルーレットと同じ保存データ）。フリップの精算と同じ1回の保存で書き込む
  * ・終わったセッションと名簿は book（別の保存データ）。セッションは短い形（pack）で持つ
  * ・収支 ＝ アウト合計 − バイイン合計 ＋ フリップの増減（アプリで精算した分だけ）
+ * ・終わったセッションの差（バイイン合計 − アウト合計）を分けたときは、「補正」を別の記録として持ち、収支に足す
  */
 (function (root, make) {
   if (typeof module === 'object' && module.exports) module.exports = make(require('./logic.js'));
@@ -19,8 +20,11 @@
     title: 20,                // セッションの名前の文字数
     log: 3000,                // 1セッションに手で入れられる記録の上限
     rows: 20000,              // 読み込むときに認める、1セッションの記録の上限（フリップの分を含む）
+    listFrom: 5,              // 途中の画面を、最初から一覧で見せる人数
     remind: 10,               // 書き出していないセッションがこの数になったら、書き出しを勧める
+    unit: 100,                // 差を全員で分けるときの、1人分の単位
     compare: 3,               // グラフで比べられる人数
+    risk: { show: 0.05, red: 0.2, names: 2 },      // フリップの支払いが残りを超える確率：出す下限、赤にする下限、1度に出す人数
   };
 
   const isInt = Number.isSafeInteger, has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -53,6 +57,7 @@
    * { id, date, name, buy: 1回のバイイン額, by: フリップの精算方法, start, next: 次の記録の番号,
    *   players: [{ id: 名簿の id, name, limit: 負け可能額か null, fid: フリップでの番号 }],
    *   log: 記録, draft: 終了の画面で入力中のアウト, seated: フリップの参加者を入れ替えたか, kept: 入れ替える前の参加者 }
+   *   fix: 補正か null { t, how: 'even' 全員で均等・'one' 1人, v: [[名簿の id, 額]] }。終わったセッションだけが持つ
    * 記録 … { n, t, k: 'in'|'out', p, v, over: 上限を超えた額 } { n, t, k: 'limit', p, from, to }
    *         { n, t, k: 'flip', g: ゲームの id, w: 回した人, o: [払った人], pay: 回した人が1人から受け取る額（逆払いは負）, r: 結果, by }
    * ================================================================ */
@@ -67,22 +72,24 @@
   /** 残りの段階：'over' 上限に到達・'low' 残りわずか・null */
   const levelOf = (left, limit) => (limit === null ? null : left <= 0 ? 'over' : left <= limit * CONFIG.low ? 'low' : null);
 
-  /** 全員の今の数字。flip: アプリで精算した増減、chip: チップで精算した増減（収支には足さない）、gone: アウトして抜けている */
+  /** 全員の今の数字。flip: アプリで精算した増減、chip: チップで精算した増減（収支には足さない）、fix: 差の補正、gone: アウトして抜けている */
   function tally(s) {
-    const rows = s.players.map((x) => ({ id: x.id, name: x.name, limit: x.limit, in: 0, out: 0, ins: 0, outs: 0, flip: 0, chip: 0, games: 0, gone: false, over: 0 }));
+    const rows = s.players.map((x) => ({ id: x.id, name: x.name, limit: x.limit, in: 0, out: 0, ins: 0, outs: 0, flip: 0, chip: 0, fix: 0, games: 0, gone: false, over: 0 }));
     const at = new Map(rows.map((r) => [r.id, r]));
     for (const e of s.log) {
       if (e.k === 'flip') for (const [p, d] of flipRows(e)) { const r = at.get(p); r[e.by === 'chip' ? 'chip' : 'flip'] += d; r.games++; }
       else if (e.k === 'in') { const r = at.get(e.p); r.in += e.v; r.ins++; r.gone = false; if (e.over) r.over++; }
       else if (e.k === 'out') { const r = at.get(e.p); r.out += e.v; r.outs++; r.gone = true; }
     }
+    if (s.fix) for (const [p, v] of s.fix.v) at.get(p).fix += v;
     for (const r of rows) {
-      r.net = r.out - r.in + r.flip;
-      r.used = -r.net;
+      const own = r.out - r.in + r.flip;
+      r.net = own + r.fix;
+      r.used = -own;      // 補正は、負け可能額の残りには数えない
       r.left = r.limit === null ? null : r.limit - r.used;
       r.level = levelOf(r.left, r.limit);
     }
-    return { rows, in: sum(rows.map((r) => r.in)), out: sum(rows.map((r) => r.out)), get diff() { return this.in - this.out; } };
+    return { rows, in: sum(rows.map((r) => r.in)), out: sum(rows.map((r) => r.out)), fix: sum(rows.map((r) => r.fix)), get diff() { return this.in - this.out; }, get rest() { return this.diff - this.fix; } };      // rest: 補正しても残っている差
   }
   const rowOf = (s, pid) => tally(s).rows.find((r) => r.id === pid);
   /** v を追加でバイインすると、上限を何点超えるか。超えないとき（上限なしも）は 0 */
@@ -134,6 +141,26 @@
 
   /** まだアウトを入れていない人 */
   const waiting = (s) => tally(s).rows.filter((r) => !r.gone);
+
+  /* ================================================================
+   * 差の補正：バイイン合計とアウト合計の差を、全員か1人の収支に足して、合計を0にする
+   * ================================================================ */
+  const HOWS = ['even', 'one'];
+  const bare = (s) => (s.fix ? Object.assign({}, s, { fix: null }) : s);
+  /** 差の分け方 [[名簿の id, 額]]。even は unit 点単位で均等に分け、余りは収支の高い人から unit 点ずつ、unit 点未満は収支が1位の人に付ける。one は pid の1人に付ける */
+  function split(s, how, pid) {
+    const t = tally(bare(s)), d = t.diff, n = t.rows.length, U = CONFIG.unit, a = Math.abs(d), many = Math.floor(a / U);
+    if (how === 'one') return d && member(s, pid) ? [[pid, d]] : [];
+    return t.rows.slice().sort((x, y) => y.net - x.net).map((r, i) => [r.id, Math.sign(d) * (Math.floor(many / n) * U + (i < many % n ? U : 0) + (i ? 0 : a % U))]).filter((x) => x[1]);
+  }
+  /** 補正を付ける（how が null なら外す）。seen は、画面で見せた分け方。今の分け方と違っていたら null を返す */
+  function setFix(s, how, pid, t, seen) {
+    if (how === null) return bare(s);
+    const v = HOWS.includes(how) ? split(s, how, pid) : [];
+    return !v.length || (seen && JSON.stringify(seen) !== JSON.stringify(v)) ? null : Object.assign({}, s, { fix: { t, how, v } });
+  }
+  /** 補正が、今の差とちょうど合っているか。記録を直して差が変わったら、補正は使えない */
+  const fixFits = (s) => { const t = tally(bare(s)); return !!s.fix && t.diff !== 0 && sum(s.fix.v.map((x) => x[1])) === t.diff; };
 
   /* ================================================================
    * 精算表：渡す回数が最も少ない組み合わせ
@@ -261,33 +288,39 @@
     return seat(withSession(next, Object.assign({}, s, { log: s.log.filter((e) => e.g !== gameId) })));
   }
 
-  /** 1ゲームで払う最大の額が、残りを超える人。回す前の注意に使う。{ id, name, left, pay } */
-  function risky(save) {
-    const s = save.session, F = save.flip, g = F.game;
-    if (!s || !s.seated || s.by !== 'app' || g.finished || g.winner === null || (L.flipOn(g) && !counts(save))) return [];
-    const payers = L.flipPayers(F), at = new Map(tally(s).rows.map((r) => [r.id, r])), most = g.limit * g.base;
-    return [[g.winner, (g.limit - 1) * g.base * payers.length]].concat(payers.map((x) => [x, most])).map(([fid, pay]) => ({ r: at.get(pidOf(s, fid)), pay }))
-      .filter((x) => x.r && x.r.left !== null && x.pay > x.r.left).map(({ r, pay }) => ({ id: r.id, name: r.name, left: r.left, pay }));
+  /** このゲームの支払いが、負け可能額の残りを超える確率。高い順に { id, name, left, p, spin: 回す人か }。
+   *  払う人は1人分の支払い、回す人は逆払いになったときの「1人分 × 払う人数」で計算する。上限のない人と、すでに上限に到達した人は入れない。
+   *  g は画面に見せている状態。結果の演出が終わるまでは回す前のままなので、そのゲームの反映より前の残りで計算する */
+  function chances(save, g) {
+    const s = save.session, now = save.flip.game;
+    if (!s || !s.seated || s.by !== 'app' || g.finished || g.winner === null || ((g.P > 0 || L.flipOn(now) || now.finished) && !counts(save))) return [];
+    const payers = L.flipPayers(Object.assign({}, save.flip, { game: g })), n = payers.length;
+    if (!n) return [];
+    const at = new Map(tally(Object.assign({}, s, { log: s.log.filter((e) => e.g !== g.id) })).rows.map((r) => [r.id, r]));
+    return [g.winner].concat(payers).map((fid, i) => ({ r: at.get(pidOf(s, fid)), spin: !i })).filter(({ r }) => r && r.left !== null && r.level !== 'over')
+      .map(({ r, spin }) => ({ id: r.id, name: r.name, left: r.left, spin, p: L.flipOver(g, r.left, n, spin) })).sort((a, b) => b.p - a.p);
   }
 
   /* ================================================================
    * 保管：終わったセッションの短い形
    * { id, d: 日付, n: 名前, b: 1回のバイイン額, s: 精算方法, t0: 開始, t1: 終了, p: [[名簿の id, 名前, 負け可能額]], g: 記録 }
+   *   c: 差の補正 [秒, 分け方, [[人, 額]]]。補正したときだけある（前の版と、前の版で書き出したファイルにはない）
    * 記録 … ['i', 秒, 人, 額, 超過] ['o', 秒, 人, 額] ['l', 秒, 人, 前, 後] ['f', 秒, 人, [払った人], 額, 結果, 精算]
    * ================================================================ */
   const KEY = { in: 'i', out: 'o', limit: 'l', flip: 'f' };
   function pack(s, end) {
     const at = new Map(s.players.map((x, i) => [x.id, i])), sec = (t) => Math.round((t - s.start) / 1000);
-    return {
+    return Object.assign({
       id: s.id, d: s.date, n: s.name, b: s.buy, s: s.by, t0: s.start, t1: end, p: s.players.map((x) => [x.id, x.name, x.limit]),
       g: s.log.map((e) => (e.k === 'flip' ? ['f', sec(e.t), at.get(e.w), e.o.map((x) => at.get(x)), e.pay, RESULTS.indexOf(e.r), MODES.indexOf(e.by)]
         : e.k === 'limit' ? ['l', sec(e.t), at.get(e.p), e.from, e.to] : [KEY[e.k], sec(e.t), at.get(e.p), e.v].concat(e.over ? [e.over] : []))),
-    };
+    }, fixFits(s) && { c: [sec(s.fix.t), HOWS.indexOf(s.fix.how), s.fix.v.map(([p, v]) => [at.get(p), v])] });      // 差と合わなくなった補正は、ここで消える
   }
   function unpack(r) {
     const id = (i) => r.p[i][0];
     return {
       id: r.id, date: r.d, name: r.n, buy: r.b, by: r.s, start: r.t0, end: r.t1, next: r.g.length + 1, draft: {}, seated: false, kept: null,
+      fix: r.c ? { t: r.t0 + r.c[0] * 1000, how: HOWS[r.c[1]], v: r.c[2].map(([i, v]) => [id(i), v]) } : null,
       players: r.p.map(([x, name, limit]) => ({ id: x, name, limit })),
       log: r.g.map((e, i) => {
         const x = { n: i + 1, t: r.t0 + e[1] * 1000 };
@@ -309,8 +342,17 @@
           : e[0] === 'l' ? e.length === 5 && lim(e[3]) && lim(e[4])
             : e[0] === 'f' && e.length === 7 && Array.isArray(e[3]) && e[3].length > 0 && e[3].every((i) => who(i) && i !== e[2]) && new Set(e[3]).size === e[3].length && isInt(e[4]) && under(e[5], RESULTS.length) && under(e[6], MODES.length)));
   }
+  /** 補正の形が正しく、差とちょうど合っているか */
+  function okFix(r) {
+    const { c } = r, N = r.p.length;
+    if (!Array.isArray(c) || c.length !== 3 || !isInt(c[0]) || !(c[1] in HOWS) || !Array.isArray(c[2]) || !c[2].length) return false;
+    if (!c[2].every((x) => Array.isArray(x) && x.length === 2 && isInt(x[0]) && x[0] >= 0 && x[0] < N && isInt(x[1]) && x[1] !== 0) || new Set(c[2].map((x) => x[0])).size !== c[2].length) return false;
+    return sum(c[2].map((x) => x[1])) === sum(r.g.map((e) => (e[0] === 'i' ? e[3] : e[0] === 'o' ? -e[3] : 0)));
+  }
+  /** 使えない補正だけを外す。記録そのものは残し、差があるままの記録として読む */
+  const noBadFix = (r) => { if (r.c === undefined || okFix(r)) return r; const x = Object.assign({}, r); delete x.c; return x; };
   /** 決まった項目だけを写す（読み込んだファイルの、知らない項目は持ち込まない） */
-  const copyRecord = (r) => ({ id: r.id, d: r.d, n: r.n, b: r.b, s: r.s, t0: r.t0, t1: r.t1, p: r.p.map((x) => x.slice()), g: r.g.map((e) => e.map((x) => (Array.isArray(x) ? x.slice() : x))) });
+  const copyRecord = (r) => Object.assign({ id: r.id, d: r.d, n: r.n, b: r.b, s: r.s, t0: r.t0, t1: r.t1, p: r.p.map((x) => x.slice()), g: r.g.map((e) => e.map((x) => (Array.isArray(x) ? x.slice() : x))) }, r.c && { c: [r.c[0], r.c[1], r.c[2].map((x) => x.slice())] });
 
   /* ---- 名簿と保管 ----
    * { v: 1, roster: [{ id, name, limit, off: 非表示 }], list: [短い形], saved: 最後に書き出したときの id の数, began: フリップの参加者を取り込むか聞いたか } */
@@ -318,7 +360,7 @@
   const byTime = (a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : a.t0 - b.t0);
   const okPerson = (x) => isObj(x) && isId(x.id) && typeof x.name === 'string' && !!x.name && cleanName(x.name) === x.name && (x.limit === null || amount(x.limit, 1) !== null);
   const people = (list) => { const out = []; for (const x of Array.isArray(list) ? list : []) if (okPerson(x) && !out.some((y) => y.id === x.id || y.name === x.name)) out.push({ id: x.id, name: x.name, limit: x.limit, off: !!x.off }); return out; };
-  const records = (list) => { const ids = new Set(); return (Array.isArray(list) ? list : []).filter((r) => okRecord(r) && !ids.has(r.id) && ids.add(r.id)); };
+  const records = (list) => { const ids = new Set(); return (Array.isArray(list) ? list : []).filter((r) => okRecord(r) && !ids.has(r.id) && ids.add(r.id)).map(noBadFix); };
   /** 保存してあった book を読む。使えない部分だけを除く。全体が読めないときは null */
   function readBook(raw) {
     if (raw === null || raw === undefined) return newBook();
@@ -380,13 +422,21 @@
     try { store.setItem(key, text); if (store.getItem(key) !== text) return { book: was, raw, error: 'store' }; } catch (e) { return { book: was, raw, error: 'store' }; }
     return { book, raw: text, error: null };
   }
-  /** 終わりにする。先に保管へ書き、確かめてから、開いているセッションを消す。error のときは save を変えない */
-  function finish(save, store, key, outs, t) {
+  /** まだアウトしていない人に、入力した額のアウトを入れた形。入れていない人がいるときは null */
+  function closed(s, outs, t) {
+    let next = s;
+    for (const r of waiting(s)) { const v = amount(outs[r.id]); if (v === null) return null; next = addOut(next, r.id, v, t); }
+    return next;
+  }
+  /** 終わりにする。先に保管へ書き、確かめてから、開いているセッションを消す。error のときは save を変えない。
+   *  fix { how, p, v } は差の補正。v は画面で見せた分け方で、今の入力と合わないときは 'changed' を返す。記録と補正は、1回の保存で一緒に書く */
+  function finish(save, store, key, outs, t, fix) {
     const s = save.session, fail = (error) => ({ save, error });
     if (!s || L.flipOn(save.flip.game)) return fail('locked');
-    let next = s;
-    for (const r of waiting(s)) { const v = amount(outs[r.id]); if (v === null) return fail('empty'); next = addOut(next, r.id, v, t); }
+    let next = closed(s, outs, t);
+    if (!next) return fail('empty');
     if (waiting(next).length) return fail('full');
+    if (fix) { next = setFix(next, fix.how, fix.p, t, fix.v); if (!next) return fail('changed'); }
     const w = writeBook(store, key, (b) => putRecord(b, pack(next, t)));
     return w.error ? fail(w.error) : { save: unseat(Object.assign({}, save, { session: next })), book: w.book, raw: w.raw, id: s.id, error: null };
   }
@@ -400,7 +450,7 @@
   /** 短い形のままの集計。収支の順に並べる */
   function review(r) {
     if (memo.has(r)) return memo.get(r);
-    const t = tally(unpack(r)), x = { rows: t.rows.slice().sort((a, b) => b.net - a.net), in: t.in, out: t.out, diff: t.diff, flips: r.g.filter((e) => e[0] === 'f').length };
+    const t = tally(unpack(r)), x = { rows: t.rows.slice().sort((a, b) => b.net - a.net), in: t.in, out: t.out, diff: t.diff, fix: t.fix, rest: t.rest, flips: r.g.filter((e) => e[0] === 'f').length };
     memo.set(r, x);
     return x;
   }
@@ -432,8 +482,8 @@
   /** 表計算ソフトで式として読まれないようにする */
   const cell = (v) => { const t = String(v); return typeof v === 'number' ? t : `"${(/^[=+\-@\t]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
   function exportCsv(b) {
-    const name = nameIn(b), rows = [['日付', 'セッション', '名前', 'バイイン', 'アウト', 'フリップ（アプリで精算）', 'フリップ（チップで精算）', '収支', '負け可能額', 'セッションの差']];
-    for (const r of b.list) { const t = review(r); for (const x of t.rows) rows.push([r.d, r.n, name(x.id, x.name), x.in, x.out, x.flip, x.chip, x.net, x.limit === null ? '' : x.limit, t.diff]); }
+    const name = nameIn(b), rows = [['日付', 'セッション', '名前', 'バイイン', 'アウト', 'フリップ（アプリで精算）', 'フリップ（チップで精算）', '収支', '負け可能額', 'セッションの差', '差の補正（収支に含む）']];
+    for (const r of b.list) { const t = review(r); for (const x of t.rows) rows.push([r.d, r.n, name(x.id, x.name), x.in, x.out, x.flip, x.chip, x.net, x.limit === null ? '' : x.limit, t.diff, x.fix]); }
     return '\ufeff' + rows.map((x) => x.map(cell).join(',')).join('\r\n') + '\r\n';
   }
   /** 読み込むファイルを調べる。1つでもおかしければ、何も読み込まない */
@@ -464,12 +514,18 @@
 
   /* ---- 結果の文章 ---- */
   const num = (n) => Math.abs(n).toLocaleString('ja-JP'), signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + num(n);
+  /** 補正の説明：差を、だれに付けたか */
+  function fixText(r, name) {
+    const { fix, players } = unpack(r), x = fix && players.find((y) => y.id === fix.v[0][0]);
+    return fix ? `差 ${num(review(r).diff)}点を、${fix.how === 'one' ? `${name(x.id, x.name)}につけて` : '全員で均等に分けて'}補正しました` : '';
+  }
   function report(r, name) {
-    const t = review(r), pays = t.diff ? null : settle(t.rows.map((x) => ({ id: x.id, v: x.net }))), who = (id) => name(id, (t.rows.find((x) => x.id === id) || {}).name);
+    const t = review(r), pays = t.rest ? null : settle(t.rows.map((x) => ({ id: x.id, v: x.net }))), who = (id) => name(id, (t.rows.find((x) => x.id === id) || {}).name);
     const out = [`${r.d.replace(/-/g, '/')}${r.n ? `　${r.n}` : ''}（${t.rows.length}人）`, ''];
-    t.rows.forEach((x, i) => out.push(`${i + 1}. ${who(x.id)}　${signed(x.net)}（バイイン${num(x.in)}・アウト${num(x.out)}${x.flip ? `・フリップ${signed(x.flip)}` : ''}${x.chip ? `・チップ精算のフリップ${signed(x.chip)}` : ''}）`));
+    t.rows.forEach((x, i) => out.push(`${i + 1}. ${who(x.id)}　${signed(x.net)}（バイイン${num(x.in)}・アウト${num(x.out)}${x.flip ? `・フリップ${signed(x.flip)}` : ''}${x.chip ? `・チップ精算のフリップ${signed(x.chip)}` : ''}${x.fix ? `・補正${signed(x.fix)}` : ''}）`));
     out.push('');
-    if (t.diff) out.push(`差 ${num(t.diff)}点（バイイン合計${num(t.in)}、アウト合計${num(t.out)}）`);
+    if (t.fix) out.push(fixText(r, name), '');
+    if (t.rest) out.push(`差 ${num(t.diff)}点（バイイン合計${num(t.in)}、アウト合計${num(t.out)}）`);
     else if (!pays.length) out.push('精算はありません');
     else { out.push('精算'); for (const x of pays) out.push(`${who(x.from)} → ${who(x.to)}　${num(x.v)}`); }
     return out.join('\n');
@@ -502,8 +558,8 @@
 
   return {
     CONFIG, cleanName, cleanTitle, amount, limitOf, isDate, dayOf,
-    tally, rowOf, overBy, levelOf, flipRows, addIn, addOut, editEntry, removeEntry, setLimit, setBy, setDraft, setHead, rename, inUse, waiting, settle,
-    start, join, drop, change, seat, unseat, counts, playingNow, risky, beginFlip, commitFlip, clearFlip, undoFlip, tidy,
+    tally, rowOf, overBy, levelOf, flipRows, addIn, addOut, editEntry, removeEntry, setLimit, setBy, setDraft, setHead, rename, inUse, waiting, split, setFix, fixFits, closed, fixText, settle,
+    start, join, drop, change, seat, unseat, counts, playingNow, chances, beginFlip, commitFlip, clearFlip, undoFlip, tidy,
     pack, unpack, newBook, readBook, writeBook, finish, discard, recover, editRoster, inList, nameIn, putRecord, removeRecord, review, during, ranking, lines,
     needExport, exportJson, exportCsv, readFile, merge, report,
   };

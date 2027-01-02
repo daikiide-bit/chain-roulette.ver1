@@ -7,6 +7,15 @@
 
   /* アップデート履歴（新しい順）。更新したら、先頭に [日付, 見出し, 内容] を足す。見出しはホームに出るので12文字くらいまで */
   const UPDATES = [
+    ['2027/1/2', '「収支」の改善', [
+      'セッション中の画面に「一覧」を追加。10人でも、残りとバイインのボタンを1画面で見渡せる。「カード」といつでも切り替えられる',
+      '収支は、アウトした人だけに出すようにした。途中は「場に残っている点数」を表示',
+      '同じ人に続けて2回バイインが入らないようにした。「元に戻す」は5件まで、新しい順に戻せる',
+      'フリップの支払いの注意を、「残りを超える確率」に変更。今の獲得予定・盾・激アツから正確に計算する',
+      '最後の1人のアウトは、「残り○点を入れる」で差がちょうど0になる額を入れられる',
+      '終わるときに差が残ったら、全員で均等に分けるか、1人につけるかを選べる。分けた額は「補正」として残り、精算表も出る。終わったセッションでも選べる',
+      '個人の画面のフリップを1行ずつに整理。押すと内訳が出て、精算方法を変える前に、全員の収支がどう変わるかを確認できる',
+    ]],
     ['2027/1/2', '記録の削除と選択', [
       '「収支」の「記録」に「選んで消す」を追加。いらないセッションを、いくつでもまとめて消せる',
       '「通算」に「選ぶ」を追加。選んだセッションだけで、順位・グラフ・フリップの通算を出せる。選んだ内容は、次に開いたときも残る',
@@ -1424,14 +1433,32 @@
     $('flLamps').hidden = !e;
     if (e) lamps(e.left);
     $('flSession').hidden = !save.session;
-    // 回す前だけ：1ゲームで払う最大の額が、負け可能額の残りを超える人を知らせる。操作は止めない
-    const risky = before && step !== 'winner' ? K.risky(save) : [];
-    $('flSub').classList.toggle('risky', risky.length > 0);
-    if (risky.length) { $('flSub').textContent = `${whoList(risky.map((x) => x.name))}は、最大の支払いが残りを超えます`; fit($('flSub')); }
+    renderRisk(step === 'winner' ? [] : K.chances(save, g));
     renderPair(g);
     renderPick(step);
     wake();
   }
+  /* このゲームの支払いが、負け可能額の残りを超える確率。高い人から出し、押すと全員分を見せる。操作は止めない */
+  const RISK = K.CONFIG.risk;
+  let risks = [];
+  /** 切り捨てで表示する（5%や20%に届いていないのに、届いたように見せない）。fine：小数1桁まで */
+  const riskText = (p, fine) => (fine ? (p && p < 0.001 ? '0.1%未満' : `${Math.floor(p * 1000) / 10}%`) : `${Math.floor(p * 100)}%`);
+  const riskMark = (p, fine) => `<em class="${p >= RISK.red ? 'hi' : p >= RISK.show ? 'lo' : ''}">${riskText(p, fine)}</em>`;
+  function renderRisk(all) {
+    const el = $('flOver'), list = all.filter((x) => x.p >= RISK.show), one = list[0], rest = list.length - RISK.names;
+    risks = all;
+    el.hidden = !one;
+    $('app').classList.toggle('risked', !!one);
+    if (!one) return;
+    el.innerHTML = list.length < 2 ? `<span><b>${esc(one.name)}</b><i>残り${fmt(one.left)}を超える確率</i></span>${riskMark(one.p)}`
+      : `<span><i>残りを超える確率</i><span class="who">${list.slice(0, RISK.names).map((x) => `<b>${esc(x.name)}</b>${riskMark(x.p)}`).join('')}${rest > 0 ? `<i>ほか${rest}人</i>` : ''}</span></span>`;
+  }
+  function tellRisk() {
+    const box = document.createElement('div');
+    box.innerHTML = `<ul class="fl-overs">${risks.map((x) => `<li><b>${esc(x.name)}${x.spin ? '<small>回す人・逆払いのとき</small>' : ''}</b><span>残り ${fmt(x.left)}</span>${riskMark(x.p, true)}</li>`).join('')}</ul><p class="note">このゲームの支払いが、負け可能額の残りを超える確率です。1回まわすたびに計算し直します。超えても、そのまま続けられます。</p>`;
+    ask('残りを超える確率', box, '', () => {}, true);
+  }
+  $('flOver').addEventListener('click', tellRisk);
   /** 回す人と払う人を選ぶ画面。名前の一覧は、顔ぶれが変わったときだけ作り直す */
   function renderPick(step) {
     const F = save.flip, pay = step === 'payers', ul = $('flPickList');
@@ -1563,16 +1590,16 @@
 
   function showFlipResult() {
     const F = save.flip, g = F.game, f = g.finished, who = (F.people.find((x) => x.id === g.winner) || {}).name || (f.rows.find((r) => r[0] === g.winner) || [0, ''])[1];
-    const n = f.rows.length - 1, S = save.session, booked = !!S && S.log.some((e) => e.g === g.id), T = booked ? seats() : null, sumOf = (x) => (T && T.has(x.id) ? T.get(x.id).net : x.sum);
+    const n = f.rows.length - 1, S = save.session, booked = !!S && S.log.some((e) => e.g === g.id), T = booked ? seats() : null;      // セッション中の合計（x.sum）は、そのセッションのフリップの増減だけを足したもの
     phase = 'result';
     renderBooked(f, T);
     $('flipResult').dataset.r = f.result;
     $('flTitle').textContent = f.result === 'max' ? `MAX　上限${g.limit}倍に到達` : f.result === 'stop' ? 'STOP　獲得予定で確定' : f.result === 'stage' ? 'ステージ終了　獲得予定で確定' : f.result === 'take' ? '受け取り' : f.result === 'lose' ? '没収　0点で終了' : `逆払い　${n < 2 ? '相手' : g.all ? '全員' : `${n}人`}に支払い`;
     $('flWho').innerHTML = `回した人（${esc(who)}）の増減${f.run > 1 ? `<span class="badge n">${f.run}連勝</span>` : ''}`;
-    $('flRows').innerHTML = f.rows.map(([id, name, d]) => { const x = F.people.find((y) => y.id === id), t = x ? sumOf(x) : 0; return `<tr${id === g.winner ? ' class="who"' : ''}><th scope="row"><span class="tag${id === g.winner ? '">回' : ' pay">払'}</span>${(f.tops || []).includes(id) ? '<span class="tag top" aria-label="最高獲得を更新">★<b>最高</b></span>' : ''}${esc(x ? x.name : name)}</th><td class="${upDown(d)}">${signed(d)}</td><td>${signed(t)}</td></tr>`; }).join('')
+    $('flRows').innerHTML = f.rows.map(([id, name, d]) => { const x = F.people.find((y) => y.id === id), t = x ? x.sum : 0; return `<tr${id === g.winner ? ' class="who"' : ''}><th scope="row"><span class="tag${id === g.winner ? '">回' : ' pay">払'}</span>${(f.tops || []).includes(id) ? '<span class="tag top" aria-label="最高獲得を更新">★<b>最高</b></span>' : ''}${esc(x ? x.name : name)}</th><td class="${upDown(d)}">${signed(d)}</td><td>${signed(t)}</td></tr>`; }).join('')
       // 選ばれなかった人と、収支が残っている抜けた人は「—」
-      + F.people.filter((x) => (!x.out || sumOf(x) !== 0) && !f.rows.some((r) => r[0] === x.id)).map((x) => `<tr class="${x.out ? 'gone' : 'off'}"><th scope="row"><span class="tag none">払</span>${esc(x.name)}</th><td>—</td><td>${signed(sumOf(x))}</td></tr>`).join('');
-    $('flSumName').textContent = T ? '収支' : '合計';
+      + F.people.filter((x) => (!x.out || x.sum !== 0) && !f.rows.some((r) => r[0] === x.id)).map((x) => `<tr class="${x.out ? 'gone' : 'off'}"><th scope="row"><span class="tag none">払</span>${esc(x.name)}</th><td>—</td><td>${signed(x.sum)}</td></tr>`).join('');
+    $('flSumName').textContent = T ? 'フリップ合計' : '合計';
     $('flSumName').parentNode.querySelector('b').textContent = T ? 'セッション' : '収支表';
     $('flTopNote').hidden = !(f.tops || []).length;
     $('flUndo').disabled = !F.last || F.last.id !== g.id;
@@ -3713,8 +3740,10 @@
     updateInert();
     $('cNo').focus({ preventScroll: true });
   }
+  let closedAt = -1e9;      // 確認の窓かシートを、最後に閉じた時刻
   function answer(yes) {
     if (!asked || (yes && $('cYes').disabled)) return;
+    closedAt = performance.now();
     const { fn, no, back } = asked;
     asked = null;
     $('confirm').hidden = true;
@@ -3876,6 +3905,7 @@
   }
   function closeModals() {
     if (!sheetOpen() || asked) return;
+    closedAt = performance.now();
     syncBack();
     // 入力中の数字を確定させてから閉じる
     const el = document.activeElement;
@@ -4621,7 +4651,7 @@
 
   /* ---- 収支（book.js） ---- */
   const book = window.RouletteBook({
-    get save() { return save; }, get stored() { return stored; }, key: STORE_KEY, $, fmt, signed, esc, fit, ask, toast, nudge, slideTo, motion, openModal, closeModals, syncBack,
+    get save() { return save; }, get stored() { return stored; }, get closedAt() { return closedAt; }, key: STORE_KEY, $, fmt, signed, esc, fit, ask, toast, nudge, slideTo, motion, openModal, closeModals, syncBack,
     fresh: adoptIfIdle,
     put(next) { save = next; persist(); renderChrome(); },
   });

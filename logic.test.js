@@ -1975,3 +1975,20 @@ test('設定の保存：壊れたデータは空きにし、呼び出すとき�
   assert.deepEqual([o.settings.volume, o.settings.omen, o.settings.climax, o.presets.chain], [2, 'std', true, [null, null, null]]);
   old.settings.sound = false; assert.equal(L.sanitize(old).settings.volume, 0);
 });
+
+test('フリップ 支払いが残りを超える確率：標準の目安・平均との一致・終わり方', () => {
+  const g = L.newSave().flip.game, pc = (left, n, rev, o) => Math.round(L.flipOver(Object.assign({}, g, o), left, n || 1, !!rev) * 1000) / 10;
+  assert.deepEqual([900, 2000, 4000].map((x) => pc(x)), [15.5, 6.6, 3.2]);
+  assert.equal(pc(1e9), 0);                                  // 上限まで取っても届かない
+  // 「P以上で終わる確率」を全部足すと、獲得の平均になる（標準は5.305倍）
+  const e = L.flipEnds(g), sum = (a) => Array.from(a).slice(1).reduce((x, y) => x + y, 0);
+  assert.ok(Math.abs(sum(e.win) - sum(e.back) - 5.305) < 0.0005 || Math.abs(sum(e.win) - 5.305) < 0.0005, `${sum(e.win)} ${sum(e.back)}`);
+  for (const x of [e.win, e.back]) for (let P = 2; P < x.length; P++) assert.ok(x[P] <= x[P - 1] + 1e-12);
+  // 盾があると続きやすく、獲得が残りを超えていれば、残りが小さいほど高い
+  const at = { wheel: 'fight', P: 8, shield: false };
+  assert.ok(pc(2000, 1, false, Object.assign({}, at, { shield: true })) > pc(2000, 1, false, at));
+  assert.ok(pc(900, 1, false, at) >= pc(2000, 1, false, at) && pc(2000, 1, false, at) >= pc(4000, 1, false, at));
+  // 回す人は、逆払いのときの「1人分×払う人数」で決まる
+  assert.ok(pc(900, 3, true) > pc(900, 1, true));
+  assert.equal(pc(3000, 3, true), pc(1000, 1, true));
+});
