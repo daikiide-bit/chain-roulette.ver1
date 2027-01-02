@@ -7,6 +7,15 @@
 
   /* アップデート履歴（新しい順）。更新したら、先頭に [日付, 見出し, 内容] を足す。見出しはホームに出るので12文字くらいまで */
   const UPDATES = [
+    ['2027/1/2', 'ステージに逆払い', [
+      '確変・超確変ステージと、激アツ・超激アツステージの盤に「逆払い」を追加',
+      '連チャンでは、復活ストックがあれば逆払いも1回防いで続く。ないときに止まると、倍率の分を失って終わる',
+      'フリップでは、止まると獲得予定の点数を払って終わる。突入盤にはないので、1回目は必ず当たる',
+      'STOPとハズレの一部を逆払いに替えたので、続く確率と1回ごとに当たる率は今までと同じ',
+      'ステージ名の横に、次に逆払いに止まる確率を表示',
+      '途中だったゲームと、編集済みの確変・超確変の盤は今までのまま。編集済みの盤には、設定の「項目を追加」で逆払いを足せる',
+      'フリップの履歴で、「ステージ終了」の行の文字が重なっていたのを修正',
+    ]],
     ['2027/1/2', 'ステージを大改良', [
       '連チャンの「確変」を、負けのない確変ステージに変更。復活ストックがあれば、STOPに止まっても続く',
       '新しいマス「ダブル」（倍率4倍・連チャン2回分）と「復活＋1」を追加。超確変に止まると、さらに続きやすい超確変ステージへ',
@@ -54,7 +63,8 @@
   const FAST = { spin: 1.2, show: 4, big: 2.5, wait: 0.15 };
   const BIG = ['branch', 'kakuhenEntry', 'superEntry', 'revival', 'stageEnd', 'flHot', 'flRise', 'flBack', 'flStageEnd', 'complete', 'flMax'];
   /** 高速中でも通常の速さに戻す見せ場。×5 以上で続くときも含む（ステージの中は、BIG だけ） */
-  const isClimax = (name, c) => BIG.includes(name) || (['chain', 'chainEntry', 'flMul'].includes(name) && Number(String(c.cell).slice(1)) >= 5 && !(c.before.mode && c.before.mode !== 'normal'));
+  const stageLost = (name, c) => /^(reverse|flReverse)$/.test(name) && !!c.before && !!c.before.stage;      // ステージが逆払いで終わった
+  const isClimax = (name, c) => BIG.includes(name) || stageLost(name, c) || (['chain', 'chainEntry', 'flMul'].includes(name) && Number(String(c.cell).slice(1)) >= 5 && !(c.before.mode && c.before.mode !== 'normal'));
   /* ボーナスステージ（連チャンの確変・超確変、フリップの激アツ・超激アツ）。設定に関係なく自動で回し続ける。
    * spin: 回転の秒数、turns: 回転数、wait: 次のスピンまでの秒数（miss: 激アツのハズレのあと） */
   const STAGE = { spin: 2, turns: 3, wait: 0.4, miss: 0.12, call: 0.8 };
@@ -539,9 +549,9 @@
     function showRate(t) {
       mount(['rate', t.values, t.slices, t.w].join(), t.slices.map((i) => rateFace(t.values, i)), t.w);
     }
-    /** フリップの盤 name を表示する。盾を持っているときは、盾のマスが別の効果に変わる */
+    /** フリップの盤 name を表示する。盾を持っているときは、盾のマスが別の効果に変わり、防げるマスに印が付く。激アツステージでは盾を使わない */
     function showFlip(g, name) {
-      const t = L.flipTable(g, name), { base, shield } = g;
+      const t = L.flipTable(g, name), { base } = g, shield = g.shield && !L.isStage(name || g.wheel);
       mount(['flip', name || g.wheel, base, shield, t.cells, t.w].join(), t.cells.map((k) => flipFace(k, base, shield)), t.w);
     }
     function mount(sig, list, w) {
@@ -994,6 +1004,13 @@
   const staged = () => (view === 'chain' ? save.game.mode !== 'normal' && !save.game.finished : view === 'flip' && !!flipOnStage(save.flip.game) && !save.flip.game.finished);
   /** ステージの光。連チャンするほど強くする。last は、激アツの残り1回で、背景を暗くする */
   function glow(n, last) { $('bgStage').style.opacity = n ? Math.min(0.85, 0.25 + n * 0.08) : 0; document.body.classList.toggle('last', !!last); }
+  /** ステージ名の横の札。次に負けることがなければ safe の文字、あれば逆払いに止まる確率を赤で出す */
+  function sureChip(el, t, safe) {
+    const p = t.w.reduce((x, w, i) => x + (t.cells[i] === 'reverse' ? w : 0), 0) / t.w.reduce((x, w) => x + w, 0);
+    el.textContent = safe || `逆払い ${pct(p)}`;
+    el.classList.toggle('risk', !safe);
+  }
+  const hasReverse = (t) => t.cells.includes('reverse');
   function renderHud(g) {
     const on = g.mode !== 'normal', lost = !!g.finished && g.finished.result === 'zero';
     document.body.dataset.mode = g.mode;
@@ -1002,6 +1019,7 @@
     $('sure').hidden = $('stock').hidden = !on;
     $('total').parentNode.hidden = on;      // ステージ中は、合計の場所に復活ストックの数を出す
     if (on) {
+      sureChip($('sure'), L.tableOf(g), (g.stock || !hasReverse(L.tableOf(g))) && '負けなし');
       $('stock').setAttribute('aria-label', `復活ストック ${g.stock}個`);
       [...$('stock').querySelectorAll('svg')].forEach((x, i) => x.classList.toggle('on', i < g.stock));
     }
@@ -1062,7 +1080,7 @@
     if (flip) {
       const c = L.flipCell(k, g.shield), point = fmt(Number(k.slice(1)) * g.base), now = `+${fmt(g.P * g.base)}`, r = L.flipStep(g.P, g.shield, k, g.limit);
       const what = r.guard ? '盾で防げる（盾は消える）' : c !== k ? `盾のマス。盾を持っている間は${flipText(c, g.base)}になる`
-        : { stop: '今の獲得予定で確定して終わる', lose: '獲得予定がなくなり、0点で終わる', reverse: '回した人が払って終わる', shield: '没収か逆払いを1回だけ防ぐ', hot: '激アツステージに入る。負けはなくなる' }[k]
+        : { stop: '今の獲得予定で確定して終わる', lose: '獲得予定がなくなり、0点で終わる', reverse: '回した人が払って終わる', shield: '没収か逆払いを1回だけ防ぐ', hot: `激アツステージに入る。${g.back ? '没収とSTOPはなくなる' : '負けはなくなる'}` }[k]
         || (!g.P ? `獲得予定が+${point}で始まる` : { '+': `獲得予定に${point}を足す`, '-': `獲得予定から${point}を引く`, x: `獲得予定を${k.slice(1)}倍にする`, '/': `獲得予定を${k.slice(1)}で割る` }[k[0]]);
       const after = !g.P ? '' : r.end === 'stop' ? `${now}で確定` : r.end === 'lose' ? to(now, 0) : r.end === 'reverse' ? to(now, `−${fmt(g.P * g.base)}`) : r.P === g.P && !r.edge ? `${now}のまま`
         : to(now, `+${fmt(r.P * g.base)}`, r.end === 'max' ? '（MAX）' : { low: '（下限）', up: '（切り上げ）' }[r.edge]);
@@ -1265,7 +1283,7 @@
   const flipMode = (g) => (g.finished || !flipOnStage(g) ? 'normal' : g.wheel === 'hot2' ? 'hot2' : 'hot');
   const FLIP_END = { stop: 'STOP', take: '受け取り', max: 'MAX', stage: 'ステージ終了', lose: '没収', reverse: '逆払い' };
   /** t 連チャン・残り3回のときに、次も当たる確率 */
-  const nextAt = (t, len) => L.flipNext({ len, stage: { t, left: L.CONFIG.flip.stage.left } });
+  const nextAt = (t, len) => L.flipNext({ len, back: true, stage: { t, left: L.CONFIG.flip.stage.left } });
   const LEN_NAME = { short: '短め', std: '標準', long: '長め' };      // 激アツの続きやすさ
   const FLIP_THEME = ['none', 'fire', 'thunder', 'kiwami'];
   const SHIELD = '<svg viewBox="0 0 40 46" aria-hidden="true"><path d="' + SHIELD_D + '"/></svg>';
@@ -1290,7 +1308,7 @@
   function tellPair() { const g = save.flip.game, ids = flipPay(); if (ids.length) ask(`払う人（${ids.length}人）`, `${ids.map(flipName).join('・')}\n回す人：${flipName(g.winner)}`, '', () => {}, true); }
   /** 右上の「盾あり」を押したとき。盾がなくなったら、札ごと消える */
   $('flShield').innerHTML = `${SHIELD}<b>盾<span>あり</span></b>`;
-  const tellShield = () => ask('盾あり', '次に没収か逆払いに止まっても、1回だけ防ぎます。防ぐと盾は消え、獲得予定はそのまま続きます。\nSTOPでは、盾があっても終わります。', '', () => {}, true);
+  const tellShield = () => ask('盾あり', '次に没収か逆払いに止まっても、1回だけ防ぎます。防ぐと盾は消え、獲得予定はそのまま続きます。\nSTOPでは、盾があっても終わります。激アツステージの中では使えません。', '', () => {}, true);
   const showFlipWheel = (g) => wheel.showFlip(g);
   /** 残り回数のランプ。消えるときは、しぼむ動きを付ける */
   $('flLamps').innerHTML = '<i></i>'.repeat(L.CONFIG.flip.stage.left);
@@ -1330,6 +1348,7 @@
     glow(e ? Math.max(1, e.t) : 0, e && e.t && e.left === 1);
     $('flNext').textContent = e ? STAGE_NAME[mode] : g.finished ? '終了' : `${g.cut ? '' : `${g.steps.length + 1}回目　`}${FLIP_NAME[g.wheel]}`;
     $('flSure').hidden = !e;
+    if (e) { const t = L.flipTable(g); sureChip($('flSure'), t, !g.back ? '受け取り確定' : !hasReverse(t) && '必ず当たる'); }
     $('flStats').classList.toggle('on-stage', !!e);
     // 盾は、持っている間だけ出す。激アツステージでは使わないので出さない
     const held = g.shield && !g.finished && !e, fresh = held && phase === 'effect' && $('flShield').hidden;
@@ -1430,7 +1449,7 @@
     $('flStHot').textContent = `${(a.hot * 100).toFixed(2)}%`;
     $('flStMax').textContent = `${(a.max * 100).toFixed(2)}%`;
     const next = (t) => pct(nextAt(t, s.len)), rise = L.CONFIG.flip.stage.rise;
-    $('flRun').textContent = a.run === null ? '今の勝負盤には、激アツがありません。' : `ステージの平均は${a.run.toFixed(2)}連チャン。次も当たる確率は${next(1)}、${rise}連チャンからは${next(rise)}です。`;
+    $('flRun').textContent = a.run === null ? '今の勝負盤には、激アツがありません。' : `ステージの平均は${a.run.toFixed(2)}連チャン。次も当たる確率は${next(1)}、${rise}連チャンからは${next(rise)}。途中で逆払いになる確率は${pct(a.back)}です。`;
     $('flStTop').innerHTML = `${fmt(s.base * s.limit)}<small>基準${fmt(s.base)} × 上限${s.limit}倍</small>`;
     const p = (k) => a.odds.reduce((x, o) => x + (o.k === k ? o.p : 0), 0);
     $('flRisk').textContent = `盾がないとき負ける確率 ${pct(p('lose') + p('reverse'))}`;
@@ -1476,7 +1495,7 @@
     $('flReset').disabled = lock;
     $('flHistoryLock').hidden = !lock;
     // 払う人の記録がない古い履歴は、人数だけを出す
-    $('flipHistory').innerHTML = F.history.map((h) => `<li class="${h.result}"><span class="r cut">${FLIP_END[h.result]}　${esc(h.name)}</span><span class="d">${signed(h.delta)}</span><span class="m">${h.P}倍　${h.pay ? `1人あたり${fmt(h.pay)}　` : ''}${h.payers ? (h.all ? '総取り' : '') : `${h.n}人`}</span>${h.stage ? `<span class="m st">${flipStageName(h.stage)} ${Number(h.stage.n)}連チャン　${fmt(h.stage.from)}倍→${fmt(h.stage.to)}倍</span>` : ''}${h.payers ? `<span class="m pair"><i>回した人：${esc(h.name)}</i>　<i>払う人（${h.payers.length}人）：</i>${h.payers.map((x, i) => `<i>${esc(x)}${i < h.payers.length - 1 ? '・' : ''}</i>`).join('')}</span>` : ''}</li>`).join('')
+    $('flipHistory').innerHTML = F.history.map((h) => `<li class="${h.result === 'stage' ? 'hotEnd' : h.result}"><span class="r cut">${FLIP_END[h.result]}　${esc(h.name)}</span><span class="d">${signed(h.delta)}</span><span class="m">${h.P}倍${h.pay ? `　1人あたり${fmt(h.pay)}` : ''}${h.payers ? (h.all ? '　総取り' : '') : `　${h.n}人`}</span>${h.stage ? `<span class="m st">${flipStageName(h.stage)} ${Number(h.stage.n)}連チャン　<i>${fmt(h.stage.from)}倍→${fmt(h.stage.to)}倍</i></span>` : ''}${h.payers ? `<span class="m pair"><i>回した人：${esc(h.name)}</i>　<i>払う人（${h.payers.length}人）：</i>${h.payers.map((x, i) => `<i>${esc(x)}${i < h.payers.length - 1 ? '・' : ''}</i>`).join('')}</span>` : ''}</li>`).join('')
       || '<li class="empty">まだ履歴がありません。1ゲーム終わるとここに残ります。</li>';
   }
 
@@ -1635,8 +1654,8 @@
 
   /** 止まったマスを順に並べる。「確変?!」から逆払い・×0 になったときは、分岐の前も書く。長いときは最後が見える位置から */
   function showFlow(g) {
-    const box = $('resFlow'), f = g.finished, k = g.steps.slice(), wins = k.reduce((n, x) => n + (/^(stop|zero|reverse|saved|revive)$/.test(x) ? 0 : x === 'double' ? 2 : 1), 0);
-    const say = { kakuhen: '確変', saved: 'STOP→復活', revive2: '復活＋1→×2', double2: 'ダブル→×2' }, as = { saved: 'revive', revive2: 'revive', double2: 'double' };      // ストックや上限で、効果が変わったマス
+    const box = $('resFlow'), f = g.finished, k = g.steps.slice(), wins = k.reduce((n, x) => n + (/^(stop|zero|reverse|saved|savedRev|revive)$/.test(x) ? 0 : x === 'double' ? 2 : 1), 0);
+    const say = { kakuhen: '確変', saved: 'STOP→復活', savedRev: '逆払い→復活', revive2: '復活＋1→×2', double2: 'ダブル→×2' }, as = { saved: 'revive', savedRev: 'revive', revive2: 'revive', double2: 'double' };      // ストックや上限で、効果が変わったマス
     const list = k.map((x) => say[x] || cellOf(x).label), cls = k.map((x) => as[x] || x);
     if (f.via && k.length) { list.splice(-1, 0, '確変?!'); cls.splice(-1, 0, 'kakuhen'); }
     if (f.result === 'complete') { list.push('COMPLETE'); cls.push('super'); }
@@ -1774,7 +1793,7 @@
     FX.adapt();
     return new Promise((done) => {
       const cues = [], spans = [];
-      pace = BIG.includes(name) ? FAST.big : FAST.show;
+      pace = BIG.includes(name) || stageLost(name, c) ? FAST.big : FAST.show;
       setSlow(save.settings.climax && isClimax(name, c));
       let t = lead || 0, over = false;
       let hold = null;       // タップを待つ所。sec で時間を止めて fn を毎回呼ぶ。タップするか fn が true を返すと、続きが流れる
@@ -1949,9 +1968,9 @@
   const flipEdge = (c) => ({ low: '1倍より下にはならない', up: '端数は切り上げ', high: `上限${c.after.limit}倍` }[c.step && c.step.edge]);
 
   const multChange = (c) => `×${fmt(c.before.mult)} → ×${fmt(c.after.mult)}`;
-  /** ステージに入った：盤に残っていた、負けになるマスを砕く */
-  function sweep() {
-    const bad = wheel.cells.map((t, i) => (t === 'reverse' || t === 'zero' ? i : -1)).filter((i) => i >= 0);
+  /** ステージに入った：負けになるマスのうち、次の盤にはないものを砕く */
+  function sweep(g) {
+    const bad = wheel.cells.map((t, i) => ((t === 'reverse' || t === 'zero') && !L.tableOf(g).cells.includes(t) ? i : -1)).filter((i) => i >= 0);
     bad.forEach((i) => { FX.breakCell(i); wheel.hide(i); });
     if (bad.length) { SFX.shatter(); FX.shake(10); vibrate(70); }
   }
@@ -2587,7 +2606,7 @@
       });
       at(T + 0.7, () => { text.up(title); dim(TINT.dimHot2, 0, 0.25); });
       turnOver(at, T + 0.76, c.after);
-      at(T + 1.2, () => { SFX.chain(5); text.info('受け取り確定', ['負けなし', '1回目は必ず当たる']); });
+      at(T + 1.2, () => { SFX.chain(5); if (c.after.back) text.info('1回目は必ず当たる', ['没収とSTOPはない', '逆払いだけに注意']); else text.info('受け取り確定', ['負けなし', '1回目は必ず当たる']); });
       return T + 2.1;
     },
 
@@ -2880,9 +2899,9 @@
         title = text.title(['確変ステージ', '突入'], 'c-kakuhen', [15, 40]);
       });
       at(T + 0.62, () => { text.up(title); dim(TINT.dimKaku, 0, 0.2); FX.calm(false); });
-      at(T + 0.7, sweep);
+      at(T + 0.7, () => sweep(c.after));
       flipWheel(during, T + 0.88, c.after, 0.05, c.index);
-      at(T + 1.35, () => { renderHud(c.after); SFX.chain(c.after.chain + 2); SFX.stock(); text.info(multChange(c), ['負けなし', `復活ストック${c.after.stock}個`]); });
+      at(T + 1.35, () => { renderHud(c.after); SFX.chain(c.after.chain + 2); SFX.stock(); text.info(multChange(c), [`復活ストック${c.after.stock}個`, hasReverse(L.tableOf(c.after)) ? 'STOPも逆払いも防ぐ' : '負けなし']); });
       return T + 2.2;
     },
 
@@ -2904,7 +2923,7 @@
       });
       at(2.15, () => FX.confetti(120, TINT.rainbow));
       at(2.5, () => { text.up(title); dim(TINT.dimSuper, 0, 0.2); });
-      at(2.65, sweep);
+      at(2.65, () => sweep(c.after));
       flipWheel(during, 2.95, c.after, 0.045, c.index);
       at(3.45, () => { renderHud(c.after); SFX.chain(c.after.chain + 4); SFX.stock(); text.info(multChange(c), [...(c.after.stock > c.before.stock ? ['復活ストック＋1'] : []), '終わるまで続く']); });
       return 4.35;
@@ -2988,11 +3007,11 @@
       return B + 1.15;
     },
 
-    /* ---- 復活（1.6秒）：暗くなって無音 → ストックが砕けて光る ---- */
+    /* ---- 復活（1.6秒）：暗くなって無音 → ストックが砕けて光る。逆払いを防いだときは、赤い闇から ---- */
     revival(c, at, during) {
-      const g = c.after, x = FX.W / 2, y = FX.H / 2, rain = g.mode === 'super', cols = rain ? TINT.rainbow : TINT.gem, HIT = 0.72;
+      const g = c.after, x = FX.W / 2, y = FX.H / 2, rain = g.mode === 'super', rev = c.cell === 'reverse', cols = rain ? TINT.rainbow : TINT.gem, HIT = 0.72, left = g.stock ? `ストック残り${g.stock}個` : 'ストックなし';
       let el, move = () => {};
-      at(0, () => { SFX.silence(); FX.calm(true); freeze(true); wheel.focus(c.index); dim('#000', 0.94, 0.25); });
+      at(0, () => { SFX.silence(); FX.calm(true); freeze(true); wheel.focus(c.index); dim(rev ? '#3a0009' : '#000', 0.94, 0.25); });
       at(0.36, () => { el = gemEl(); SFX.heart(1); vibrate([50, 80, 40]); });
       during(0.36, 0.3, (u) => { el.style.opacity = Math.min(1, u * 1.6); el.style.transform = `translate(-50%, -50%) scale(${1.25 - 0.25 * u})`; });
       at(HIT, () => {
@@ -3000,7 +3019,8 @@
         SFX.shatter(); SFX.impact(1); SFX.fanfare(4); SFX.stock(); FX.flash('#fff', 0.85, 0.5); FX.shake(17); vibrate([80, 30, 80, 30, 180]);
         FX.rays(x, y, cols, 1.2, 0.28); FX.ring(x, y, cols[0], 640, 0.8, 36); FX.burst({ x, y, n: 190, speed: 720, colors: cols, life: 1.1, size: 16 });
         text.title(['復活!'], rain ? 'c-super' : 'c-kakuhen', [34]);
-        text.info(g.stock ? `ストック残り${g.stock}個` : 'ストックなし', [`×${fmt(g.mult)}のまま続く`]);
+        if (rev) FX.burst({ x, y, n: 90, speed: 620, colors: RED, life: 1, size: 14, g: 420 });
+        text.info(rev ? '逆払いを防いだ' : left, [...(rev ? [left] : []), `×${fmt(g.mult)}のまま続く`]);
       });
       during(HIT + 0.01, 0.7, (u) => move(u, 0.7));
       return 1.6;
@@ -3008,7 +3028,7 @@
 
     /* ---- ストックがなくなった ---- */
     noStock(c, at) {
-      at(0, () => { dim(TINT.dimKaku4, 0.78, 0.12); SFX.heart(1); vibrate([50, 90, 40]); text.title(['次のSTOPで', '終了'], 'c-kakuhen', [14, 26]); });
+      at(0, () => { dim(TINT.dimKaku4, 0.78, 0.12); SFX.heart(1); vibrate([50, 90, 40]); text.title(['次のSTOPで', '終了'], 'c-kakuhen', [14, 26]); if (hasReverse(L.tableOf(c.after))) text.info('逆払いは負け', [`${signed(L.totalIf(c.after, 'reverse'))}で終わる`]); });
       at(0.55, () => { SFX.heart(1.1); vibrate([50, 90, 40]); });
       return 1.05;
     },
@@ -3272,6 +3292,7 @@
   }
   /** 激アツステージの演出。終わりが決まったあとも、精算の演出が始まるまでは、ステージの画面のままにする */
   async function playStage(o, go) {
+    if (o.step.end === 'reverse') return go('flReverse');
     const s = o.step, n = o.after.stage.t, mile = MILES.includes(n), now = Object.assign({}, o.after, { finished: null });
     if (!s.hit) {
       await go('flMiss', 0, now);
@@ -3428,7 +3449,7 @@
       persist();
     }
     if (!r.outcome) { FX.calm(false); return enter(); }
-    $('live').textContent = `${r.outcome.cell === 'kakuhen' ? '確変' : itemName(r.outcome.cell)}${r.outcome.cell === 'zero' ? '' : ` 倍率${save.game.mult}倍`}${staged() ? `、復活ストック${save.game.stock}個` : ''}`;
+    $('live').textContent = `${r.outcome.cell === 'kakuhen' ? '確変' : itemName(r.outcome.cell)}${/^saved/.test(r.outcome.as) ? 'を復活ストックで防いだ。' : ''}${r.outcome.cell === 'zero' ? '' : ` 倍率${save.game.mult}倍`}${staged() ? `、復活ストック${save.game.stock}個` : ''}`;
     await playAll(r.outcome, ask);
     if (save.game.finished) { showResult(); return; }
     phase = 'idle';
@@ -3481,7 +3502,7 @@
     if (!save.notice || asked || modalOpen() || (phase !== 'idle' && phase !== 'result') || save.game.pending) return;
     save = L.readNotice(save);
     persist();
-    ask('確変の盤が変わりました', '確変と超確変が、負けのないボーナスステージになりました。編集していた確変と超確変の盤だけを、新しい標準に戻しました。通常の盤の編集は、そのまま残っています。', '', null, true);
+    ask('確変の盤が変わりました', '確変と超確変が、復活ストックのあるボーナスステージになりました。編集していた確変と超確変の盤だけを、新しい標準に戻しました。通常の盤の編集は、そのまま残っています。', '', null, true);
   }
 
   /** 保存データから画面を組み立てる（起動時・別タブの変更時）。未確定の抽選があれば続きから回す */
@@ -3714,7 +3735,7 @@
   function renderOmenHelp() {
     const s = save.settings, style = s.omen, odds = L.analyze(s).odds;
     const share = (list, good) => L.goodShare(good(list.map((o) => o.k)), list.map((o) => o.p));
-    const col = [s.kakuhen ? 'normal' : 'noKakuhen', 'kakuhen', 'super'].map((k) => (odds[k] ? share(odds[k], (c) => L.goodChain(k, c)) : 0)), hot = L.flipTable({ len: save.flip.settings.len }, 'hot1');
+    const col = [s.kakuhen ? 'normal' : 'noKakuhen', 'kakuhen', 'super'].map((k) => (odds[k] ? share(odds[k], (c) => L.goodChain(k, c)) : 0)), hot = L.flipTable({ len: save.flip.settings.len, back: true }, 'hot1');
     col.push(share(L.flipStats(save.flip.settings).odds, (c) => L.goodFlip('fight', c, false)), L.goodShare(L.goodFlip('hot1', hot.cells), hot.w));
     const t = col.map((q) => L.omenTable(style, q)), off = style === 'none', name = $('omenSeg').querySelector(`[data-v=${style}]`).textContent;
     $('helpOmen').hidden = off;
@@ -3734,11 +3755,12 @@
     const next = (t) => pct(nextAt(t, s.len));
     $('helpNext').textContent = `${next(1)}、${L.CONFIG.flip.stage.rise}連チャンからは${next(L.CONFIG.flip.stage.rise)}`;
     $('helpRun').textContent = `${(st.run === null ? L.stageWorth(s.len, s.limit, 'run').E[1] : st.run).toFixed(2)}連チャン`;
+    $('helpBack').textContent = pct(st.back === null ? L.stageWorth(s.len, s.limit, 'back').E[1] : st.back);
     $('helpFlipRisk').textContent = pct(st.odds.reduce((x, o) => x + (o.k === 'lose' || o.k === 'reverse' ? o.p : 0), 0));
     $('helpFlipOdds').innerHTML = Object.keys(FLIP_NAME).map((k) => {
       const odds = new Map();
       if (k === 'fight') for (const o of st.odds) add(odds, o.k, o.p);
-      else { const t = L.flipTable({ len: s.len }, k), all = t.w.reduce((x, y) => x + y, 0); t.cells.forEach((c, i) => add(odds, c, t.w[i] / all)); }
+      else { const t = L.flipTable({ len: s.len, back: true }, k), all = t.w.reduce((x, y) => x + y, 0); t.cells.forEach((c, i) => add(odds, c, t.w[i] / all)); }
       return `<div class="fl-odds"><b>${FLIP_NAME[k]}</b><p>${[...odds].map(([c, p]) => `<span>${flipItem(c)}<i>${pct(p)}</i></span>`).join('')}</p></div>`;
     }).join('') + '<p class="note">＋と−の数字は、基準ポイントの何倍かです。盤には、基準を掛けた実際の点数が出ます。</p>';
   }
@@ -4276,8 +4298,8 @@
       ['連打 → 復活', 'branch', { chain: 3 }, 'kakuhen', { show: 'door', want: 0, revive: true }],
       ['確定告知', 'branch', { chain: 3 }, 'kakuhen', { show: 'notice' }],
       // '*' は、そのマスに止まったときの演出を、順にすべて再生する
-      ['復活', 'revival', IN(3, 2), 'stop'], ['次のSTOPで終了', 'noStock', IN(3, 1), 'stop'], ['ダブル', 'double', IN(2, 1), 'double'], ['復活＋1', 'stockUp', IN(2, 0), 'revive'], ['ステージ終了', 'stageEnd', IN(6, 0), 'stop'],
-      ...[['kakuhen', '確変'], ['super', '超確変']].flatMap(([mode, n]) => [['×2', 1, 'x2'], ['ダブル', 1, 'double'], ['復活＋1', 1, 'revive'], ['復活＋1（満杯）', 2, 'revive'], ['STOP 残り2', 2, 'stop'], ['STOP 残り1', 1, 'stop'], ['STOP 残り0', 0, 'stop'], ...(mode === 'kakuhen' ? [['超確変', 1, 'super']] : [])].map(([t, stock, k]) => [`${n}｜${t}`, '*', IN(4, stock, mode), k])),
+      ['復活', 'revival', IN(3, 2), 'stop'], ['復活（逆払い）', 'revival', IN(3, 2), 'reverse'], ['次のSTOPで終了', 'noStock', IN(3, 1), 'stop'], ['ダブル', 'double', IN(2, 1), 'double'], ['復活＋1', 'stockUp', IN(2, 0), 'revive'], ['ステージ終了', 'stageEnd', IN(6, 0), 'stop'],
+      ...[['kakuhen', '確変'], ['super', '超確変']].flatMap(([mode, n]) => [['×2', 1, 'x2'], ['ダブル', 1, 'double'], ['復活＋1', 1, 'revive'], ['復活＋1（満杯）', 2, 'revive'], ['STOP 残り2', 2, 'stop'], ['STOP 残り1', 1, 'stop'], ['STOP 残り0', 0, 'stop'], ['逆払い 残り2', 2, 'reverse'], ['逆払い 残り1', 1, 'reverse'], ['逆払い 残り0', 0, 'reverse'], ...(mode === 'kakuhen' ? [['超確変', 1, 'super']] : [])].map(([t, stock, k]) => [`${n}｜${t}`, '*', IN(4, stock, mode), k])),
       ['ダブル（残り1回）', '*', IN(9, 1), 'double'],
       ['2連（金）', 'chain', { chain: 1 }, 'x2'],
       ['3連（炎）', 'chain', { chain: 2 }, 'x2'],
@@ -4338,7 +4360,7 @@
       if (P && L.isStage(wheelName)) { const n = wheelName === 'enter' ? 0 : wheelName === 'hot1' ? Math.min(2, Math.max(1, t || 1)) : Math.max(3, t || 3); return Object.assign(flipAt(P, shield), { wheel: wheelName, stage: { from: n ? Math.max(1, Math.round(P / 3)) : P, t: n, left: n ? left || 3 : 3 } }); }
       const g = save.flip.game;
       const here = save.flip.people.filter((x) => !x.out).map((x) => x.id), winner = g.winner || here[0], paid = flipPay();
-      return Object.assign({}, g, { winner, payers: paid.length ? paid : here.filter((x) => x !== winner), P, shield: !!P && !!shield, wheel: P ? wheelName || 'fight' : 'start', stage: null, steps: P ? [{ k: '+1', P, shield: !!shield, guard: null, edge: null }] : [], cut: false, pending: null, finished: null });
+      return Object.assign({}, g, { winner, payers: paid.length ? paid : here.filter((x) => x !== winner), back: true, P, shield: !!P && !!shield, wheel: P ? wheelName || 'fight' : 'start', stage: null, steps: P ? [{ k: '+1', P, shield: !!shield, guard: null, edge: null }] : [], cut: false, pending: null, finished: null });
     };
     const withGame = (g) => Object.assign({}, save, { flip: Object.assign({}, save.flip, { game: g }) });
     const applyFlip = () => {
@@ -4359,9 +4381,9 @@
       ['盾の獲得', 8, 0, 'fight', 'shield'], ['盾の重複', 8, 1, 'fight', 'shield'], ['盾で没収を防ぐ', 8, 1, 'fight', 'lose'], ['盾で逆払いを防ぐ', 8, 1, 'fight', 'reverse'],
       ['激アツ突入', 8, 0, 'fight', 'hot'], ['激アツ突入（盾あり）', 8, 1, 'fight', 'hot'],
       ...['+2', '+3', '+5', 'x2'].map((k) => [`突入盤 ${k.replace('x', '×')}`, 8, 0, 'enter', k]),
-      ...['miss', '+2', '+3', '+5', 'x2'].map((k) => [`激アツ盤 ${flipText(k, 1)}`, 10, 0, 'hot1', k, 1, 3]),
+      ...['miss', '+2', '+3', '+5', 'x2', 'reverse'].map((k) => [`激アツ盤 ${flipText(k, 1)}`, 10, 0, 'hot1', k, 1, 3]),
       ['残り1回になる', 10, 0, 'hot1', 'miss', 1, 2], ['残り1回で当たり', 12, 0, 'hot1', '+5', 1, 1], ['3連チャンで昇格', 15, 0, 'hot1', '+3', 2, 3], ['残り1回で当たって昇格', 15, 0, 'hot1', 'x2', 2, 1],
-      ...['miss', '+3', '+5', '+10', 'x2', 'x3'].map((k) => [`超激アツ盤 ${flipText(k, 1)}`, 20, 0, 'hot2', k, 3, 3]),
+      ...['miss', '+3', '+5', '+10', 'x2', 'x3', 'reverse'].map((k) => [`超激アツ盤 ${flipText(k, 1)}`, 20, 0, 'hot2', k, 3, 3]),
       ['超激アツ 残り1回で当たり', 24, 0, 'hot2', '+10', 7, 1], ['5連チャン', 24, 0, 'hot2', '+5', 4, 3], ['10連チャン', 52, 0, 'hot2', '+10', 9, 2],
       ['ステージ終了（激アツ）', 13, 1, 'hot1', 'miss', 2, 1], ['ステージ終了（超激アツ）', 68, 0, 'hot2', 'miss', 12, 1], ['ステージでMAX', 60, 0, 'hot2', 'x2', 6, 2],
       ['10倍突破', 8, 0, 'fight', '+3'], ['30倍突破', 15, 0, 'fight', 'x2'], ['50倍突破', 20, 0, 'fight', 'x3'],
@@ -4375,7 +4397,7 @@
         if (phase !== 'idle' || view !== 'flip') return;
         stopAuto();
         // 保存データには触れず、仮のゲームで再生する
-        const real = save, g = Object.assign(flipAt(P, shield, w, t, left), { limit: 100, table: L.newSave().flip.game.table }), index = L.flipTable(g).cells.indexOf(cell);
+        const real = save, g = Object.assign(flipAt(P, shield, w, t, left), { limit: 100, back: true, table: L.newSave().flip.game.table }), index = L.flipTable(g).cells.indexOf(cell);
         const a = L.beginFlip(withGame(g), index), o = L.commitFlip(a, a.flip.game.pending.id).outcome;
         phase = 'effect';
         root.querySelector('details').open = false;

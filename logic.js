@@ -17,28 +17,28 @@
    *   kakuhen:「確変?!」。止まると、shows の演出のどれかになる。タップしたタイミングで、
    *            確変（×2 で続行し、確変ステージへ）・逆払い・×0 のどれかに決まる。通常の盤面だけに置ける
    *   double: ダブル（×4、連チャン2回分）　revive: 復活＋1（復活ストックが1個増える）。確変と超確変の盤面だけに置ける
-   * 確変ステージ（kakuhen）と超確変ステージ（super）には、逆払いと ×0 を置けない。入った時点で、負けはなくなる。
-   * ステージでは、復活ストックがあれば、STOP に止まってもストックを1個使って続く（chainStep）
+   * 確変ステージ（kakuhen）と超確変ステージ（super）には、×0 を置けない。
+   * ステージでは、復活ストックがあれば、STOP か逆払いに止まってもストックを1個使って続く（chainStep）
    * layout は標準の並び順（針の位置から時計回り）。項目を編集すると自動で並べる。
    * ------------------------------------------------------------------ */
   const CONFIG = {
     wheels: {
       normal:    { stop: 41, x2: 32, kakuhen: 17, reverse: 6, zero: 4 },
-      kakuhen:   { stop: 47, x2: 37, double: 3, revive: 5, super: 8 },
-      super:     { stop: 30, x2: 52, double: 12, revive: 6 },
+      kakuhen:   { stop: 42, x2: 37, double: 3, revive: 5, super: 8, reverse: 5 },
+      super:     { stop: 27, x2: 52, double: 12, revive: 6, reverse: 3 },
       noKakuhen: { stop: 35, x2: 50, reverse: 10, zero: 5 },
     },
     layout: {
       normal:    ['x2', 'stop', 'kakuhen', 'stop', 'x2', 'reverse', 'stop', 'x2', 'zero'],
-      kakuhen:   ['x2', 'stop', 'revive', 'stop', 'x2', 'super', 'stop', 'x2', 'stop', 'double'],
-      super:     ['x2', 'stop', 'x2', 'double', 'x2', 'stop', 'x2', 'revive'],
+      kakuhen:   ['x2', 'stop', 'revive', 'x2', 'stop', 'super', 'reverse', 'x2', 'stop', 'double'],
+      super:     ['x2', 'stop', 'x2', 'double', 'reverse', 'x2', 'stop', 'x2', 'revive'],
       noKakuhen: ['x2', 'stop', 'x2', 'stop', 'x2', 'zero', 'stop', 'x2', 'reverse'],
     },
     // 盤面ごとに追加できる項目（×2〜×9 はどの盤面にも追加できる）
     addable: {
       normal: ['stop', 'zero', 'reverse', 'kakuhen', 'super'],
-      kakuhen: ['stop', 'double', 'revive', 'super'],
-      super: ['stop', 'double', 'revive'],
+      kakuhen: ['stop', 'double', 'revive', 'super', 'reverse'],
+      super: ['stop', 'double', 'revive', 'reverse'],
       noKakuhen: ['stop', 'zero', 'reverse'],
     },
     item: { max: 10, multMin: 2, multMax: 9, least: 5, added: 50 },   // least: 出現率の下限、added: 追加した項目の出現率（0.1%単位）
@@ -92,13 +92,13 @@
       },
       fight: { stop: 21, '+1': 8, '+2': 12, '+3': 10, '+5': 6, x2: 7, x3: 3, x5: 2, '-2': 4, '/2': 4, shield: 3, hot: 4, lose: 11, reverse: 5 },
       // 激アツステージ。enter: 突入盤（必ず当たる）、hot1: 激アツ盤、hot2: 超激アツ盤
-      //   hit: 当たりの内訳（比。全体の割合は 100 − miss になる）、miss: ハズレの割合（%）を「激アツの続きやすさ」ごとに
-      //   order: 当たりのマスの並び。miss のある盤では、間に1つずつハズレを挟む
+      //   hit: 当たりの内訳（比。全体の割合は 100 − miss − reverse になる）、miss: ハズレの割合（%）を「激アツの続きやすさ」ごとに、reverse: 逆払いの割合（%）
+      //   order: 当たりと逆払いのマスの並び。miss のある盤では、当たりと当たりの間に1つずつハズレを挟む
       stage: {
         left: 3, rise: 3,       // 当たるたびに戻る残り回数と、超激アツ盤に上がる連チャン数
         enter: { hit: { '+2': 10, '+3': 10, '+5': 6, x2: 4 }, order: ['+2', '+3', 'x2', '+2', '+3', '+5'] },
-        hot1: { hit: { '+2': 10, '+3': 10, '+5': 6, x2: 4 }, order: ['+2', '+5', '+3', '+2', 'x2', '+3'], miss: { short: 79, std: 70, long: 59 } },
-        hot2: { hit: { '+3': 10, '+5': 13, '+10': 8, x2: 5, x3: 2 }, order: ['+3', 'x3', '+5', '+10', 'x2', '+5'], miss: { short: 72, std: 62, long: 51 } },
+        hot1: { hit: { '+2': 10, '+3': 10, '+5': 6, x2: 4 }, order: ['+2', '+5', '+3', '+2', 'x2', 'reverse', '+3'], miss: { short: 76, std: 67, long: 56 }, reverse: 3 },
+        hot2: { hit: { '+3': 10, '+5': 13, '+10': 8, x2: 5, x3: 2 }, order: ['+3', 'x3', '+5', '+10', 'x2', 'reverse', '+5'], miss: { short: 70, std: 60, long: 49 }, reverse: 2 },
       },
       lens: ['short', 'std', 'long'],      // 激アツの続きやすさ
       // 追加できる項目と数、出現率の下限（0.1%単位。least はふつうの項目、stop は STOP）、added: 追加した項目の出現率
@@ -148,7 +148,7 @@
    * 続行か終わりかと、そのあとの状態。ゲームの進行（applyCell）と平均の計算（chainWalk）の両方で使う。
    * mode・stock は止まる前の状態、rest はあと何回の連チャンで上限か、k は止まった項目（「確変?!」は、確変に分岐したとき）。
    * 続くときは { n: 倍率, up: 増える連チャン数, mode, stock, as }、終わるときは null。
-   * as は、いつもと違う働きをした印。saved: STOP をストックで防いだ、revive2: ストックが満杯で ×2 になった、double2: 上限まで残り1回で ×2 になった
+   * as は、いつもと違う働きをした印。saved・savedRev: STOP・逆払いをストックで防いだ、revive2: ストックが満杯で ×2 になった、double2: 上限まで残り1回で ×2 になった
    */
   function chainStep(mode, stock, rest, k) {
     const S = CONFIG.stock, go = (n, up, m, s, as) => ({ n, up, mode: m, stock: s, as: as || null });
@@ -156,7 +156,7 @@
     if (k === 'super') return go(2, 1, 'super', Math.min(S.max, stock + 1));
     if (k === 'double') return rest > 1 ? go(4, 2, mode, stock) : go(2, 1, mode, stock, 'double2');
     if (k === 'revive') return stock < S.max ? go(1, 0, mode, stock + 1) : go(2, 1, mode, stock, 'revive2');
-    if (k === 'stop' && mode !== 'normal' && stock > 0) return go(1, 0, mode, stock - 1, 'saved');
+    if ((k === 'stop' || k === 'reverse') && mode !== 'normal' && stock > 0) return go(1, 0, mode, stock - 1, k === 'stop' ? 'saved' : 'savedRev');
     return multOf(k) > 0 ? go(multOf(k), 1, mode, stock) : null;
   }
 
@@ -255,7 +255,7 @@
   /** 連チャンの盤面で、各マスが良い結果か。盤面ごとに置ける項目が違うので、どの盤面でも同じ決まりで見る */
   const goodChain = (key, cells) => cells.map((k) => isGood(k, CONFIG.good.chain));
   /** フリップの盤で、各マスが良い結果か。予告は勝負盤と、激アツ盤・超激アツ盤（当たりすべて）。盾を持っている間の盾のマスは、実際の効果（＋3）で見る */
-  const goodFlip = (key, cells, shield) => cells.map((k) => (key === 'fight' ? isGood(flipCell(k, shield), CONFIG.good.flip) : (key === 'hot1' || key === 'hot2') && k !== 'miss'));
+  const goodFlip = (key, cells, shield) => cells.map((k) => (key === 'fight' ? isGood(flipCell(k, shield), CONFIG.good.flip) : (key === 'hot1' || key === 'hot2') && k !== 'miss' && k !== 'reverse'));
   /** 予告を1つ選ぶ。good は各マスが良い結果か、want は指定（デバッグ用）。出さないときは null */
   function drawOmen(style, good, index, want) {
     if (!good.includes(true)) return null;
@@ -412,7 +412,7 @@
 
     if (cell === 'super') out.effects.push('superEntry');
     else if (cell === 'kakuhen') out.effects.push('kakuhenEntry');
-    else if (step.as === 'saved') { out.effects.push('revival'); if (!g.stock) out.effects.push('noStock'); }
+    else if (step.as === 'saved' || step.as === 'savedRev') { out.effects.push('revival'); if (!g.stock) out.effects.push('noStock'); }
     else if (cell === 'revive' && !step.as) out.effects.push('stockUp');
     else if (cell === 'double' && !step.as) out.effects.push('double');
     else out.effects.push(g.chain === 1 ? 'chainEntry' : 'chain');
@@ -488,6 +488,19 @@
     const r = chainWalk(odds, kakuhen, split)(limit, 'normal', 0);
     return Object.assign({}, r, { sd: Math.sqrt(Math.max(0, r.sq - r.avg * r.avg)) });
   }
+  /** ステージでは、ストックが増える・STOP か逆払いで減る、が行き来する（V[i] = c[i] + up[i]·V[i+1] + down[i]·V[i-1]）。
+   *  少ないほうから順に V[i] を V[i+1] の式で表し、最後から戻って決める。繰り返して値が変わらなくなったときと同じ答えになる。
+   *  at(i) はストック i 個のときの { c: 項目ごとの値, up, down }、答えはストックの数ごとの値 */
+  function byStock(at, keys) {
+    const n = CONFIG.stock.max, q = [], V = [];      // V[i] = a + b·V[i+1]
+    for (let i = 0; i <= n; i++) {
+      const s = at(i), z = i ? 1 / (1 - s.down * q[i - 1].b) : 1, a = {};
+      for (const k of keys) a[k] = z * (s.c[k] + (i ? s.down * q[i - 1].a[k] : 0));
+      q.push({ a, b: z * s.up });
+    }
+    for (let i = n; i >= 0; i--) { V[i] = {}; for (const k of keys) V[i][k] = q[i].a[k] + (i < n ? q[i].b * V[i + 1][k] : 0); }
+    return V;
+  }
   /** 途中の状態からの成績を求める関数 walk(rest, mode, stock) を作る。
    *  rest: あと何回続けば上限か。倍率1から始めたときの 平均・二乗平均・プラス率・COMPLETE率・ステージに入る率（kakuhen）。
    *  minus: 逆払いで終わる確率、abs: ×0 以外で終わるときの 確率×倍率 の合計 */
@@ -517,36 +530,34 @@
       const id = idOf(rest, mode, stock);
       if (memo.has(id)) return memo.get(id);
       if (mode === 'normal') { memo.set(id, once(rest, mode, 0).c); return memo.get(id); }
-      // ステージでは、ストックが増える・STOP で減る、が行き来する（V[i] = c[i] + up[i]·V[i+1] + down[i]·V[i-1]）。
-      // 少ないほうから順に V[i] を V[i+1] の式で表し、最後から戻って決める。繰り返して値が変わらなくなったときと同じ答えになる
-      const n = CONFIG.stock.max, S = Array.from({ length: n + 1 }, (_, i) => once(rest, mode, i)), V = S.map(zero);
-      const q = [];      // V[i] = a + b·V[i+1]
-      for (let i = 0; i <= n; i++) {
-        const z = i ? 1 / (1 - S[i].down * q[i - 1].b) : 1, a = {};
-        for (const k of KEYS) a[k] = z * (S[i].c[k] + (i ? S[i].down * q[i - 1].a[k] : 0));
-        q.push({ a, b: z * S[i].up });
-      }
-      for (let i = n; i >= 0; i--) for (const k of KEYS) V[i][k] = q[i].a[k] + (i < n ? q[i].b * V[i + 1][k] : 0);
-      V.forEach((v, i) => memo.set(idOf(rest, mode, i), v));
+      byStock((i) => once(rest, mode, i), KEYS).forEach((v, i) => memo.set(idOf(rest, mode, i), v));
       return memo.get(id);
     };
     return walk;
   }
-  /** 逆払いで終わり、失う額（base × 倍率）が bonus より大きい確率。ステージに入れば負けないので、通常の盤面だけをたどる */
+  /** 逆払いで終わり、失う額（base × 倍率）が bonus より大きい確率 */
   function lossOver(odds, limit, kakuhen, split, base, bonus) {
-    const walk = chainWalk(odds, kakuhen, split), memo = new Map(), list = odds[kakuhen ? 'normal' : 'noKakuhen'], top = Math.max(...list.map((x) => multOf(x.k)));
-    const go = (rest, M) => {
-      if (base * M * Math.pow(top, rest) <= bonus) return 0;      // この先どれだけ伸びても超えない
-      if (!rest) return 0;
-      if (base * M > bonus) return walk(rest, 'normal', 0).minus;
-      const id = `${rest},${M}`;
-      if (!memo.has(id)) memo.set(id, sum(list.map(({ k, p }) => {
-        const m = chainStep('normal', 0, rest, k);
-        return m && m.mode === 'normal' ? p * go(rest - m.up, M * m.n) : 0;      // ここでの逆払いは bonus 以内なので、合計はマイナスにならない
-      })));
-      return memo.get(id);
+    const walk = chainWalk(odds, kakuhen, split), memo = new Map(), top = Math.max(2, ...Object.values(odds).flat().map((x) => (x.k === 'double' ? 2 : multOf(x.k))));      // 連チャン1回分で増える倍率の、最も大きいもの
+    const go = (rest, M, mode, stock) => {
+      if (!rest || base * M * Math.pow(top, rest) <= bonus) return 0;      // この先どれだけ伸びても超えない
+      if (base * M > bonus) return walk(rest, mode, stock).minus;
+      const id = (i) => `${rest},${M},${mode},${i}`;
+      if (memo.has(id(stock))) return memo.get(id(stock));
+      const at = (i) => {
+        const s = { c: { v: 0 }, up: 0, down: 0 };
+        for (const { k, p: all } of odds[kakuhen ? mode : 'noKakuhen']) {
+          const m = chainStep(mode, i, rest, k), p = k === 'kakuhen' ? (all * split[0]) / 1000 : all;
+          if (!m) continue;      // ここでの逆払いは bonus 以内なので、合計はマイナスにならない
+          if (m.up) s.c.v += p * go(rest - m.up, M * m.n, m.mode, m.stock);
+          else s[m.stock > i ? 'up' : 'down'] += p;
+        }
+        return s;
+      };
+      if (mode === 'normal') memo.set(id(0), at(0).c.v);
+      else byStock(at, ['v']).forEach((x, i) => memo.set(id(i), x.v));
+      return memo.get(id(stock));
     };
-    return go(limit, 1);
+    return go(limit, 1, 'normal', 0);
   }
 
   const cache = new Map();
@@ -1318,19 +1329,21 @@
   const FS = FC.stage;
   const isLen = (v) => FC.lens.includes(v);
   const fixedWheel = (key) => cached('flip' + key, () => ({ cells: FC.wheels[key].map((x) => x[0]), w: FC.wheels[key].map((x) => Math.round((x[1] * FULL) / 100)) }));
-  /** 激アツステージの盤。当たりは内訳の比のとおりに分け、同じ項目のマスは同じ幅にする。端数は、最後のマス（ハズレがあればハズレ）に入れる */
-  const stageWheel = (key, len) => cached(`stagewheel${key}${len}`, () => {
-    const { hit, order, miss } = FS[key], lose = miss ? miss[len] : 0, all = sum(Object.values(hit)), cells = [], w = [];
-    for (const k of order) {
-      cells.push(k); w.push(Math.round((FULL * (100 - lose) * hit[k]) / (100 * all * order.filter((x) => x === k).length)));
-      if (miss) { cells.push('miss'); w.push(Math.round((FULL * lose) / (100 * order.length))); }
-    }
+  /** 激アツステージの盤。当たりは内訳の比のとおりに分け、同じ項目のマスは同じ幅にする。端数は、最後のマス（ハズレがあればハズレ）に入れる。
+   *  safe は、逆払いがなかった頃に始めたゲームの盤。逆払いの分をハズレにする */
+  const stageWheel = (key, len, safe) => cached(`stagewheel${key}${len}${!!safe}`, () => {
+    const { hit, miss, reverse } = FS[key], back = safe ? 0 : reverse || 0, lose = miss ? miss[len] + (reverse || 0) - back : 0, order = FS[key].order.filter((k) => back || k !== 'reverse');
+    const all = sum(Object.values(hit)), many = order.filter((k) => k !== 'reverse').length, cells = [], w = [];
+    order.forEach((k, i) => {
+      cells.push(k); w.push(Math.round(k === 'reverse' ? (FULL * back) / 100 : (FULL * (100 - lose - back) * hit[k]) / (100 * all * order.filter((x) => x === k).length)));
+      if (miss && order[i + 1] !== 'reverse') { cells.push('miss'); w.push(Math.round((FULL * lose) / (100 * many))); }
+    });
     w[w.length - 1] += FULL - sum(w);
     return { cells, w };
   });
   const isStage = (key) => key in FS && key !== 'left' && key !== 'rise';
   /** 盤 { cells: マスの並び, w: 各マスの幅 }。勝負盤は、ゲームを始めたときに保存したものを最後まで使う */
-  const flipTable = (g, key) => ((key || g.wheel) === 'fight' ? g.table : isStage(key || g.wheel) ? stageWheel(key || g.wheel, g.len) : fixedWheel(key || g.wheel));
+  const flipTable = (g, key) => ((key || g.wheel) === 'fight' ? g.table : isStage(key || g.wheel) ? stageWheel(key || g.wheel, g.len, !g.back) : fixedWheel(key || g.wheel));
   /** 盾を持っているときは、盾のマスが別の効果に変わる */
   const flipCell = (k, shield) => (k === 'shield' && shield ? FC.again : k);
 
@@ -1350,41 +1363,43 @@
   }
 
   /* ---- 激アツステージ ----
-   * 没収・逆払い・STOP はない。盾は使わない。突入盤（必ず当たる。1連チャン目）のあと、ハズレが left 回たまるまで続く。当たるたびに残りは戻る */
+   * 没収と STOP はない。盾は使わない。突入盤（必ず当たる。1連チャン目）のあと、ハズレが left 回たまるか、逆払いに止まるまで続く。当たるたびに残りは戻る */
   /** stage は { from: 入ったときの P, t: 連チャン数, left: 残り回数 } */
   const stageKey = (t) => (t === 0 ? 'enter' : t < FS.rise ? 'hot1' : 'hot2');
   /** ステージの盤でマス k に止まった結果。up は超激アツに上がった、last は残り1回で当たった印 */
   function stageStep(g, k) {
-    const e = g.stage || { from: g.P, t: 0, left: FS.left }, out = { k, P: g.P, shield: g.shield, end: null, guard: null, hot: false, edge: null, hit: k !== 'miss', up: false, last: false };
+    const e = g.stage || { from: g.P, t: 0, left: FS.left }, out = { k, P: g.P, shield: g.shield, end: null, guard: null, hot: false, edge: null, hit: k !== 'miss' && k !== 'reverse', up: false, last: false };
+    if (k === 'reverse') return Object.assign(out, { end: 'reverse', stage: e });
     if (k === 'miss') return Object.assign(out, { end: e.left === 1 ? 'stage' : null, stage: { from: e.from, t: e.t, left: e.left - 1 } });
     const r = flipStep(g.P, false, k, g.limit), t = e.t + 1;
     return Object.assign(out, { P: r.P, end: r.end, edge: r.edge, up: t === FS.rise, last: e.t > 0 && e.left === 1, stage: { from: e.from, t, left: FS.left } });
   }
-  /** 盤 key の、項目ごとの確率 [項目, 確率]（ハズレは別に miss） */
-  const stageOdds = (key, len) => cached(`stageodds${key}${len}`, () => {
-    const { cells, w } = stageWheel(key, len), of = (k) => sum(w.filter((_, i) => cells[i] === k)) / FULL;
-    return { miss: of('miss'), hits: Object.keys(FS[key].hit).map((k) => [k, of(k)]) };
+  /** 盤 key の、項目ごとの確率 [項目, 確率]（ハズレと逆払いは別に miss・back） */
+  const stageOdds = (key, len, safe) => cached(`stageodds${key}${len}${!!safe}`, () => {
+    const { cells, w } = stageWheel(key, len, safe), of = (k) => sum(w.filter((_, i) => cells[i] === k)) / FULL;
+    return { miss: of('miss'), back: of('reverse'), hits: Object.keys(FS[key].hit).map((k) => [k, of(k)]) };
   });
   /** ステージの平均 H[連チャン数（rise 以上はまとめる）][残り回数][P] と、入った時点の平均 E[P]。点数は減らないので、P の大きいほうから1回で求まる。
-   *  what は求めるもの：avg 点数、sq 点数の2乗、max 上限に達する確率、run 連チャン数 */
-  const stageWorth = (len, limit, what) => cached(`stage${what}${len}/${limit}`, () => {
-    const end = { avg: (P) => P, sq: (P) => P * P, max: (P) => (P >= limit ? 1 : 0), run: () => 0 }[what], one = what === 'run' ? 1 : 0;
+   *  what は求めるもの：avg 点数、sq 点数の2乗、max 上限に達する確率、plus プラスで終わる確率、back 逆払いで終わる確率、run 連チャン数 */
+  const stageWorth = (len, limit, what, safe) => cached(`stage${what}${len}${!!safe}/${limit}`, () => {
+    const one = what === 'run' ? 1 : 0;
+    const end = { avg: (P) => P, sq: (P) => P * P, max: (P) => (P >= limit ? 1 : 0), plus: () => 1, back: () => 0, run: () => 0 }[what], lost = { avg: (P) => -P, sq: (P) => P * P, back: () => 1 }[what] || (() => 0);      // lost は、逆払いになったとき
     const row = () => { const x = new Float64Array(limit + 1); x[limit] = end(limit); return x; };
     const H = Array.from({ length: FS.rise + 1 }, () => Array.from({ length: FS.left + 1 }, row)), E = row();
-    const win = (key, P, t) => sum(stageOdds(key, len).hits.map(([k, p]) => p * (one + H[Math.min(FS.rise, t)][FS.left][flipStep(P, false, k, limit).P])));
+    const win = (key, P, t) => sum(stageOdds(key, len, safe).hits.map(([k, p]) => p * (one + H[Math.min(FS.rise, t)][FS.left][flipStep(P, false, k, limit).P])));
     for (let P = limit - 1; P > 0; P--) {
       for (let t = FS.rise; t > 0; t--) {
-        const key = stageKey(t), { miss } = stageOdds(key, len), good = win(key, P, t + 1);
+        const key = stageKey(t), { miss, back } = stageOdds(key, len, safe), sure = win(key, P, t + 1) + back * lost(P);
         H[t][0][P] = end(P);
-        for (let left = 1; left <= FS.left; left++) H[t][left][P] = miss * H[t][left - 1][P] + good;
+        for (let left = 1; left <= FS.left; left++) H[t][left][P] = miss * H[t][left - 1][P] + sure;
       }
       E[P] = win('enter', P, 1);
     }
     return { H, E };
   });
-  const stageMean = (g, what) => { const { H, E } = stageWorth(g.len, g.limit, what), e = g.stage; return e.t ? H[Math.min(FS.rise, e.t)][e.left][g.P] : E[g.P]; };
-  /** 次も当たる（残りの回数のうちに、もう1度当たる）確率 */
-  const flipNext = (g) => 1 - Math.pow(stageOdds(stageKey(g.stage.t), g.len).miss, g.stage.left);      // 盤は連チャン数から決める（前の版の盤で MAX になった直後も、同じように求まる）
+  const stageMean = (g, what) => { const { H, E } = stageWorth(g.len, g.limit, what, !g.back), e = g.stage; return e.t ? H[Math.min(FS.rise, e.t)][e.left][g.P] : E[g.P]; };
+  /** 次も当たる（残りの回数のうちに、逆払いになる前に、もう1度当たる）確率 */
+  const flipNext = (g) => { const { miss, hits } = stageOdds(stageKey(g.stage.t), g.len, !g.back); return sum(hits.map((x) => x[1])) * sum(Array.from({ length: g.stage.left }, (_, i) => Math.pow(miss, i))); };      // 盤は連チャン数から決める（前の版の盤で MAX になった直後も、同じように求まる）
   /** ステージの結果：連チャン数と、そこで増えた点数（基準の何倍か） */
   const flipStage = (g) => (g.stage ? { n: g.stage.t, from: g.stage.from, to: g.P, super: g.stage.t >= FS.rise } : null);
 
@@ -1450,10 +1465,11 @@
   const FLIP_ENDS = {
     avg: (n, len) => ({ stop: (P) => P, reverse: (P) => -P, max: n, hot: stageWorth(len, n, 'avg').E }),
     sq: (n, len) => ({ stop: (P) => P * P, reverse: (P) => P * P, max: n * n, hot: stageWorth(len, n, 'sq').E }),
-    plus: (n) => ({ stop: () => 1, reverse: () => 0, max: 1, hot: flat(n, 1) }),
+    plus: (n, len) => ({ stop: () => 1, reverse: () => 0, max: 1, hot: stageWorth(len, n, 'plus').E }),
     max: (n, len) => ({ stop: () => 0, reverse: () => 0, max: 1, hot: stageWorth(len, n, 'max').E }),
     hot: (n) => ({ stop: () => 0, reverse: () => 0, max: 0, hot: flat(n, 1) }),
     run: (n, len) => ({ stop: () => 0, reverse: () => 0, max: 0, hot: stageWorth(len, n, 'run').E }),
+    back: (n, len) => ({ stop: () => 0, reverse: () => 0, max: 0, hot: stageWorth(len, n, 'back').E }),
     turns: (n) => ({ stop: () => 0, reverse: () => 0, max: 0, hot: flat(n, 0), count: true }),
   };
   const flipMean = (odds, s, what) => fromStart(flipWalk(odds, s.limit, FLIP_ENDS[what](s.limit, s.len)), s.limit);
@@ -1472,7 +1488,7 @@
     const run = () => {
       const x = flipTune.solve(s, quick), odds = flipChances(s, x.a, x.b, x.c), r = { odds };
       for (const k of Object.keys(FLIP_ENDS)) r[k] = flipMean(odds, s, k);
-      return Object.assign(r, { sd: deviation(r.avg, r.sq), turns: 1 + r.turns, run: r.hot > 0 ? r.run / r.hot : null });      // run: ステージの平均連チャン数
+      return Object.assign(r, { sd: deviation(r.avg, r.sq), turns: 1 + r.turns, run: r.hot > 0 ? r.run / r.hot : null, back: r.hot > 0 ? r.back / r.hot : null });      // ステージに入ったときの、run: 平均連チャン数、back: 逆払いで終わる確率
     };
     return quick ? run() : cached(`fstats${s.avg}/${s.spread}/${s.turns}${flipKey(s)}`, run);
   }
@@ -1487,13 +1503,13 @@
   /** ゲームの今の状態からの平均（1人あたり、基準の何倍か）。保存した盤のマスの幅から計算し、抽選済みの結果は見ない */
   function flipOutlook(g) {
     if (g.stage) return stageMean(g, 'avg');
-    const M = cached(`fworth${g.limit}${g.len}${JSON.stringify(g.table)}`, () => {
+    const M = cached(`fworth${g.limit}${g.len}${!!g.back}${JSON.stringify(g.table)}`, () => {
       const odds = [];
       g.table.cells.forEach((k, i) => { const x = odds.find((y) => y.k === k), p = g.table.w[i] / FULL; if (x) x.p += p; else odds.push({ k, p }); });
-      return flipWalk(odds, g.limit, FLIP_ENDS.avg(g.limit, g.len));
+      return flipWalk(odds, g.limit, Object.assign(FLIP_ENDS.avg(g.limit, g.len), { hot: stageWorth(g.len, g.limit, 'avg', !g.back).E }));
     });
     if (g.wheel === 'fight') return M[g.shield ? 1 : 0][g.P];
-    const t = flipTable(g), next = g.wheel === 'hot' ? stageWorth(g.len, g.limit, 'avg').H[1][FS.left] : M[0];
+    const t = flipTable(g), next = g.wheel === 'hot' ? stageWorth(g.len, g.limit, 'avg', !g.back).H[1][FS.left] : M[0];
     return sum(t.cells.map((k, i) => (t.w[i] / FULL) * next[flipStep(g.P, false, k, g.limit).P]));
   }
 
@@ -1508,6 +1524,7 @@
       all: false,         // 総取りで始めたゲームの印
       table: flipBoard(settings),      // 勝負盤。途中で設定が変わっても、このゲームでは変わらない
       len: settings.len,               // 激アツの続きやすさ。これも、このゲームでは変わらない
+      back: true,         // 激アツステージの盤に、逆払いがあるか。なかった頃に始めたゲームは false のまま、最後まで続ける
       wheel: 'start', P: 0, shield: false,
       stage: null,        // 激アツステージ { from: 入ったときの P, t: 連チャン数, left: 残り回数 }
       steps: [],          // 計算の履歴 { k: マス, P: 計算後, shield: 計算後の盾, guard, edge }
@@ -1605,7 +1622,7 @@
     if (!p || p.id !== spinId) return { save, outcome: null };
     const on = isStage(p.wheel) || p.wheel === 'hot';      // hot は、ステージになる前の版で回していたゲーム。その結果が1連チャン目になる
     const r = on ? stageStep(g, p.cell) : flipStep(g.P, g.shield, p.cell, g.limit), stage = on ? r.stage : r.hot ? { from: r.P, t: 0, left: FS.left } : null, wheel = r.end ? g.wheel : stage ? stageKey(stage.t) : 'fight';
-    const steps = on && !r.hit ? g.steps : g.steps.concat({ k: p.cell, P: r.P, shield: r.shield, guard: r.guard, edge: r.edge });      // ハズレは、点数が変わらないので残さない
+    const steps = p.cell === 'miss' ? g.steps : g.steps.concat({ k: p.cell, P: r.P, shield: r.shield, guard: r.guard, edge: r.edge });      // ハズレは、点数が変わらないので残さない
     const after = Object.assign({}, g, {
       pending: null, P: r.P, shield: r.shield, wheel, stage, steps: steps.slice(-FC.stepsMax), cut: g.cut || steps.length > FC.stepsMax,
       rotation: offBorder(stopAngle(p.index, p.offset, flipTable(g, p.wheel).w), flipTable(g, wheel).w),
@@ -1775,14 +1792,14 @@
     if (f && !(int(f.run) && f.run > 0 && Array.isArray(f.tops) && f.tops.every(int))) F.game = Object.assign({}, F.game, { finished: Object.assign({}, f, { run: 1, tops: [] }) });
     if (!same && !F.game.pending) F.game = Object.assign({}, F.game, { rotation: offBorder(F.game.rotation, flipTable(F.game).w) });
     // 始める前のゲームは、いつも今の設定に合わせる
-    if (!flipOn(F.game) && !F.game.finished && (F.game.base !== F.settings.base || F.game.limit !== F.settings.limit || F.game.len !== F.settings.len)) F.game = newFlipGame(F.settings, F.game.rotation, F.game);
+    if (!flipOn(F.game) && !F.game.finished && (F.game.base !== F.settings.base || F.game.limit !== F.settings.limit || F.game.len !== F.settings.len || !F.game.back)) F.game = newFlipGame(F.settings, F.game.rotation, F.game);
     return F;
   }
   /** 激アツが1回だけの盤だった頃のゲームを、ステージの決まりで続ける。回転中だったものは、保存済みの結果が1連チャン目になる（commitFlip）。盤へ移っただけなら、突入盤から始める */
   function toStage(g, settings) {
-    const n = Object.assign({}, g, { len: isLen(g.len) ? g.len : settings.len, stage: g.stage || null });
+    const n = Object.assign({}, g, { len: isLen(g.len) ? g.len : settings.len, back: g.back === true, stage: g.stage || null });
     if (n.wheel !== 'hot' || n.pending || n.finished) return n;
-    return Object.assign(n, { wheel: 'enter', stage: { from: n.P, t: 0, left: FS.left }, rotation: offBorder(n.rotation, stageWheel('enter', n.len).w) });
+    return Object.assign(n, { wheel: 'enter', stage: { from: n.P, t: 0, left: FS.left }, rotation: offBorder(n.rotation, stageWheel('enter', n.len, !n.back).w) });
   }
   function validFlipGame(g, F, rowsOk, ends) {
     if (!g || typeof g !== 'object' || typeof g.id !== 'string' || !FC.limits.includes(g.limit) || clampBase(g.base) !== g.base) return false;
@@ -2094,7 +2111,7 @@
   }
 
   /** 止まったマスの記録として使える値か */
-  const isStep = (k) => ORDER.includes(k) || ['saved', 'revive2', 'double2'].includes(k);
+  const isStep = (k) => ORDER.includes(k) || ['saved', 'savedRev', 'revive2', 'double2'].includes(k);
   const okStage = (e) => !!e && [e.n, e.from, e.to].every((x) => Number.isInteger(x) && x >= 0) && typeof e.super === 'boolean';
   /** 確変と超確変の盤を、今の設定のものに替える。針が境界線上に来ないようにもする。stock は、少なくとも1個にする */
   function onStage(g, settings) {

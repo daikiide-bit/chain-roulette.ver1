@@ -102,6 +102,7 @@ dl > div { min-width: 0; }
 }
 :is([data-mode=kakuhen], [data-mode=super]) .mode { min-width: 0; padding-inline: 10px; }
 .sure { flex: none; margin: 0 auto 0 -5px; padding: 0 8px; font-size: 13px; line-height: 22px; font-weight: 800; white-space: nowrap; border-radius: 11px; color: #06210f; background: #6df0a0; }
+.sure.risk { color: #2a0008; background: #ff8c9a; }
 /* 復活ストック。盾と見分けられるように、桃色の炎にする */
 .stock { flex: none; display: flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 800; white-space: nowrap; color: var(--lead); }
 .stock svg { width: 21px; height: 24px; } .stock .o { fill: var(--pip); stroke: var(--sub); stroke-width: 2.5; } .stock .i { fill: none; }
@@ -510,7 +511,7 @@ input[type=number] { width: 140px; height: 44px; padding: 0 12px; font-size: 18p
 .history .reverse .d { color: var(--bad); }
 .history .kept .d { color: var(--good); }
 .history .d { text-align: right; } .history .d small { display: block; font-family: var(--font); font-size: 12px; font-weight: 400; color: var(--sub); }
-.history .m { padding-left: 18px; font-size: 13px; color: var(--sub); }
+.history .m { padding-left: 18px; font-size: 13px; color: var(--sub); word-break: keep-all; overflow-wrap: anywhere; }      /* 「総取り」などの途中で改行しない */
 .history .empty { display: block; color: var(--sub); }
 
 /* 平均点数と分散度合い */
@@ -827,7 +828,7 @@ body.tipping #fx { opacity: 0; }
 .tag { display: inline-block; margin-right: 6px; padding: 0 4px; font-family: var(--font); font-size: 11px; line-height: 17px; font-weight: 800; border-radius: 4px; color: var(--on-main); background: var(--tag); } .tag.pay { color: #fff; background: #a3324a; } .tag.top { color: var(--on-main); background: var(--fast-on); } .top-note { display: none; } @media (max-width: 350px) { .fl-card .tag { margin-right: 4px; } .fl-card .tag.top { margin-right: 2px; padding: 0; color: var(--lead); background: none; } .tag.top b { display: none; } .top-note { display: inline; margin-left: 6px; color: var(--lead); } } .tag.none { visibility: hidden; }
 #historyModal .fl-table { margin-top: 0; background: var(--field); } #historyModal .fl-table thead th { background: var(--field); }
 .history .lose .r::before { background: var(--m-zero); } .history .lose .d { color: var(--pale); } .history .max .r::before { background: var(--dot-top); }
-.history .m.pair { grid-column: 1 / -1; } .m.pair i { display: inline-block; font-style: normal; }      /* 名前の途中で改行しない */
+.history .m.pair, .history .m.st { grid-column: 1 / -1; } .history .m i { display: inline-block; font-style: normal; }      /* 名前の途中で改行しない */
 .history .r.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 参加者 */
 #flipSettings .tune-stats dd { white-space: nowrap; } #flipSettings .tune-stats .wide { grid-column: 1 / -1; } #flipSettings .ends b { color: var(--gold); }

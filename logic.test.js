@@ -38,8 +38,8 @@ function play(cells, settings) {
 test('標準の配分：分岐まで含めた確率。確変中の盤面に「確変?!」はない', () => {
   const expected = {        // 最終的に起こることの確率（%）
     normal: { stop: 41, x2: 32, kakuhen: 10.625, reverse: 10.25, zero: 6.125 },
-    kakuhen: { stop: 47, x2: 37, double: 3, revive: 5, super: 8 },
-    super: { stop: 30, x2: 52, double: 12, revive: 6 },
+    kakuhen: { stop: 42, x2: 37, double: 3, revive: 5, super: 8, reverse: 5 },
+    super: { stop: 27, x2: 52, double: 12, revive: 6, reverse: 3 },
     noKakuhen: { stop: 35, x2: 50, reverse: 10, zero: 5 },
   };
   assert.deepEqual(KEYS.slice().sort(), Object.keys(expected).sort());
@@ -182,7 +182,7 @@ test('演出：「パネルのみ」は設定の割合のまま。演出のな�
 test('演出：種類の設定は、平均点数と分散度の計算を変えない', () => {
   const a = L.analyze(S({})), b = L.analyze(S({ vary: false }));
   assert.deepEqual([a.avg, a.sd, a.plus], [b.avg, b.sd, b.plus]);
-  for (const [limit, avg] of [[5, 3.511], [7, 7.875], [10, 33.493]]) near(L.analyze(S({ limit })).avg, avg, 0.001);
+  for (const [limit, avg] of [[5, 3.3805], [7, 7.5414], [10, 32.2458]]) near(L.analyze(S({ limit })).avg, avg, 0.001);
 });
 
 /* ---- タップしてから止まるまでの「ずれ」 ---- */
@@ -321,32 +321,53 @@ test('確変ステージ：ストック1個で始まり、STOP はストック�
   s = go(s, 'double'); assert.deepEqual([go.out.effects, go.out.as, s.game.finished.delta], [['complete'], null, 12800]);
 });
 
-test('確変ステージ：逆払いと×0は置けず、入ったゲームはルーレット分が必ずプラスで終わる', () => {
-  for (const key of ['kakuhen', 'super']) for (const k of ['reverse', 'zero', 'kakuhen']) assert.ok(!L.canUse(key, k) && L.editChain(L.newSave(), key, { type: 'add', k }).error === 'range');
+test('確変ステージ：逆払いは、ストックがあれば1個使って防ぐ。ないときは、倍率の分を失って終わる', () => {
+  const at = (mode, stock, set) => { const s = L.changeSettings(L.newSave(), set || {}); s.game = Object.assign({}, s.game, { mode, stock, stage: { chain: 0, mult: 1 }, chain: 3, mult: 8, hadKakuhen: true, hadSuper: mode === 'super' }); return s; };
+  for (const mode of ['kakuhen', 'super']) {
+    let s = go(at(mode, 2), 'reverse');
+    assert.deepEqual([go.out.effects, go.out.as, go.out.cell, s.game.mode, s.game.stock, s.game.mult, s.game.chain, s.game.finished], [['revival'], 'savedRev', 'reverse', mode, 1, 8, 3, null]);
+    s = go(s, 'reverse'); assert.deepEqual([go.out.effects, s.game.stock], [['revival', 'noStock'], 0]);
+    s = go(s, 'reverse');
+    const stage = { n: 3, from: 1, to: 8, super: mode === 'super' };
+    assert.deepEqual([go.out.effects, s.game.finished, s.history[0].stage, s.records.stage, s.records.total, s.game.steps], [['reverse'], { result: 'reverse', delta: -800, reward: 0, stage }, stage, 3, -800, ['savedRev', 'savedRev', 'reverse']]);
+  }
+  // 報酬を賭けているときは、報酬の分も支払う
+  assert.deepEqual(['keep', 'bet'].map((hold) => go(at('kakuhen', 0, { bonus: 500, hold }), 'reverse').game.finished.reward), [500, -500]);
+});
+
+test('確変ステージ：×0は置けない。逆払いで終わるのは、ストックがないときだけ', () => {
+  for (const key of ['kakuhen', 'super']) for (const k of ['zero', 'kakuhen']) assert.ok(!L.canUse(key, k) && L.editChain(L.newSave(), key, { type: 'add', k }).error === 'range');
   assert.ok(L.canUse('kakuhen', 'double') && L.canUse('super', 'revive') && !L.canUse('super', 'super') && !L.canUse('normal', 'double'));
-  let entered = 0;
+  // 逆払いは、消すことも、もう一度足すこともできる
+  for (const key of ['kakuhen', 'super']) { const a = editC(L.newSave(), key, { type: 'remove', k: 'reverse' }); assert.ok(!a.game.table[key].cells.includes('reverse')); checkChain(a, `${key} 逆払いを消す`); const b = editC(a, key, { type: 'add', k: 'reverse' }); assert.ok(share(b.game.table[key], 'reverse') > 0.005); checkChain(b, `${key} 逆払いを足す`); }
+  let entered = 0, lost = 0;
   for (let n = 0; n < 30000; n++) {
-    let s = L.newSave(); const m = n % 3;
+    let s = L.newSave(), stock = 0; const m = n % 3;
     if (m) { s = L.beginSpin(s, KAKU(s)); s = L.commitSpin(s, s.game.pending.id, 0).save; }
     while (!s.game.finished) {
+      stock = s.game.stock;
       s = L.beginSpin(s); s = L.commitSpin(s, s.game.pending.id, L.waitsTap(s.game) ? L.randomSpot() : undefined).save;
       assert.ok(s.game.stock >= 0 && s.game.stock <= 2 && s.game.chain <= 7 && (s.game.mode !== 'normal' || s.game.stock === 0));
     }
     const f = s.game.finished;
-    if (f.stage) { entered++; assert.ok(f.delta > 0 && ['stop', 'complete'].includes(f.result) && f.stage.n >= 1 && f.stage.to >= 2 * f.stage.from); }
+    if (!f.stage) continue;
+    entered++; if (f.result === 'reverse') lost++;
+    assert.ok(['stop', 'complete', 'reverse'].includes(f.result) && f.stage.n >= 1 && f.stage.to >= 2 * f.stage.from);
+    assert.ok(f.result === 'reverse' ? f.delta === -s.game.base * s.game.mult && stock === 0 : f.delta > 0);
+    if (f.result === 'stop') assert.equal(stock, 0);
   }
-  assert.ok(entered > 20000);
+  assert.ok(entered > 20000); near(lost / entered, 0.0765, 0.008, '逆払いで終わる割合');
 });
 
-test('確変ステージ：平均・標準偏差・確率と、途中の平均が仕様の表と一致する', () => {
-  for (const [limit, avg, sd, plus, kakuhen, complete, e] of [[5, 3.511, 8.167, 76.0, 15.57, 6.66, 0.01], [7, 7.875, 26.505, 75.9, 15.62, 4.27, 0.01], [10, 33.493, 166.69, 75.9, 15.62, 2.6, 0.1]]) {
+test('確変ステージ：平均・標準偏差・確率と、途中の平均が、別の方法で求めた値と一致する', () => {
+  for (const [limit, avg, sd, plus, kakuhen, complete, e] of [[5, 3.3805, 8.2224, 75.02, 15.57, 6.66, 0.01], [7, 7.5414, 26.6015, 74.72, 15.62, 4.27, 0.01], [10, 32.2458, 166.9363, 74.55, 15.62, 2.6, 0.1]]) {
     const a = L.analyze(S({ limit }));
     near(a.avg, avg, 0.001); near(a.sd, sd, e / 10); near(a.plus * 100, plus, 0.1); near(a.kakuhen * 100, kakuhen, 0.01); near(a.complete * 100, complete, 0.01);
   }
-  near(L.analyze(S()).minus * 100, 15.07, 0.01);
+  near(L.analyze(S()).minus * 100, 16.272, 0.01);
   const g = L.newGame(S()), at = (chain, mode, stock) => L.outlook(Object.assign({}, g, { chain, mode, stock }));
-  near(at(1, 'kakuhen', 1), 20.077, 0.001); near(at(3, 'kakuhen', 0), 4.379, 0.001); near(at(2, 'super', 2), 25.071, 0.001);
-  for (const [spread, sd] of [[0, 25.15], [100, 31.75]]) { const a = L.analyze(L.changeSettings(L.newSave(), { spread }).settings); near(a.avg, 7.875, 0.001); near(a.sd, sd, 0.005, `分散度${spread}`); }
+  near(at(1, 'kakuhen', 1), 19.1522, 0.001); near(at(3, 'kakuhen', 0), 4.0136, 0.001); near(at(2, 'super', 2), 24.6407, 0.001);
+  for (const [spread, sd] of [[0, 24.968], [100, 32.624]]) { const a = L.analyze(L.changeSettings(L.newSave(), { spread }).settings); near(a.avg, 7.5414, 0.001); near(a.sd, sd, 0.005, `分散度${spread}`); }
   // 「確変なし」は、前の版のまま
   for (const [limit, avg, sd] of [[5, 2.25, 4.7103], [7, 2.75, 7.9922], [10, 3.5, 16.5]]) near(L.analyze(S({ limit, kakuhen: false })).avg, avg, 1e-9);
 });
@@ -494,7 +515,7 @@ test('連チャン突入は、最初の連チャンが黄のときだけ', () =>
 });
 
 test('全分岐の平均獲得額が仕様の表と一致', () => {
-  const table = [[5, 3.511, 2.25], [7, 7.875, 2.75], [10, 33.493, 3.5]];
+  const table = [[5, 3.3805, 2.25], [7, 7.5414, 2.75], [10, 32.2458, 3.5]];
   for (const [limit, on, off] of table) {
     const a = L.expectedValue({ limit, kakuhen: true }), b = L.expectedValue({ limit, kakuhen: false });
     assert.ok(Math.abs(a - on) <= 0.001, `上限${limit} 確変あり: ${a}`);
@@ -553,7 +574,7 @@ const SPREADS = [0, 20, 50, 80, 100], near = (a, b, e, m) => assert.ok(Math.abs(
 /** 盤面・成績・保存がそろっていることを確かめる */
 function checkChain(s, name) {
   const t = s.game.table, a = L.analyze(s.settings);
-  near(L.expectedValue(s.settings), a.avg, 1e-5 * (1 + Math.abs(a.avg)), `${name}: 全分岐の計算と一致`);
+  near(L.expectedValue(s.settings), a.avg, 1e-5 * (1 + Math.abs(a.avg)) + 1e-7 * a.sd, `${name}: 全分岐の計算と一致`);
   for (const key in t) {
     const { cells, w } = t[key], odds = a.odds[key];
     assert.equal(w.reduce((x, y) => x + y), 3600000, name);
@@ -634,7 +655,7 @@ test('項目の追加・削除・倍率の変更ができ、倍率は計算に�
 
 test('できない編集は何も変えない', () => {
   const s = L.newSave();
-  for (const [key, op, error] of [['normal', { type: 'add', k: 'zero' }, 'duplicate'], ['super', { type: 'add', k: 'reverse' }, 'range'], ['noKakuhen', { type: 'add', k: 'kakuhen' }, 'range'],
+  for (const [key, op, error] of [['normal', { type: 'add', k: 'zero' }, 'duplicate'], ['super', { type: 'add', k: 'zero' }, 'range'], ['super', { type: 'add', k: 'reverse' }, 'duplicate'], ['noKakuhen', { type: 'add', k: 'kakuhen' }, 'range'],
     ['normal', { type: 'add', k: 'x1' }, 'range'], ['normal', { type: 'mult', k: 'x2', to: 10 }, 'mult'], ['normal', { type: 'mult', k: 'x2', to: 2.5 }, 'mult'], ['normal', { type: 'mult', k: 'stop', to: 3 }, 'mult'],
     ['normal', { type: 'chance', k: 'stop', percent: 0 }, 'chance'], ['normal', { type: 'chance', k: 'stop', percent: 99 }, 'chance'], ['normal', { type: 'chance', k: 'stop', percent: NaN }, 'chance'],
     ['normal', { type: 'remove', k: 'x7' }, 'missing']]) {
@@ -674,7 +695,7 @@ test('調整後も、抽選の確率と停止位置がマスの幅と一致す�
 
 test('調整はゲーム途中に変えられず、進行中のゲームは再読込しても同じ配分', () => {
   let s = L.changeSettings(L.newSave(), { spread: 80 });
-  near(L.analyze(s.settings).avg, 7.875, 0.01, '分散度だけ変えたら平均は保つ');
+  near(L.analyze(s.settings).avg, 7.5414, 0.01, '分散度だけ変えたら平均は保つ');
   s = L.changeSettings(s, { avg: 3 });
   s = L.beginSpin(s, 0);
   assert.deepEqual(L.changeSettings(s, { avg: 9, spread: 5, items: null }).settings, s.settings);
@@ -1027,7 +1048,7 @@ test('報酬：守る・賭けるの点数。「確変?!」から分岐しても
 
 test('報酬：計算値が仕様の表と一致する', () => {
   const at = (set, mode) => { const g = L.newGame(S(Object.assign({ bonus: 1000 }, set))); return L.outlook(mode ? Object.assign(g, { chain: 1, mult: 2, mode, stock: mode === 'kakuhen' ? 1 : 0 }) : g); };
-  for (const [hold, avg, sd, below, normal, kaku, five, ten] of [['keep', 17.875, 26.505, 0.153, 20.315, 50.154, 13.511, 43.493], ['bet', 13.96, 28.792, 15.068, 16.404, 50.154, 9.609, 39.578]]) {
+  for (const [hold, avg, sd, below, normal, kaku, five, ten] of [['keep', 17.5414, 26.6015, 0.5563, 19.8876, 48.3044, 13.3805, 42.2458], ['bet', 13.3865, 29.0635, 16.2722, 15.7542, 46.7071, 9.2819, 38.0558]]) {
     const r = L.rewardStats(S({ bonus: 1000, hold }));
     close(r.avg, avg, 1e-3); close(r.sd, sd, 1e-3); close(r.below * 100, below, 0.01);
     close(at({ hold }), avg, 1e-3); close(at({ hold }, 'normal'), normal, 1e-3); close(at({ hold }, 'kakuhen'), kaku, 1e-3);
@@ -1158,7 +1179,7 @@ test('フリップ：どの盤の配分も仕様どおり。勝負盤は19マス
   const want = {
     start: { '+1': 35, '+2': 30, '+3': 20, '+5': 15 },
     fight: { stop: 21, '+1': 8, '+2': 12, '+3': 10, '+5': 6, x2: 7, x3: 3, x5: 2, '-2': 4, '/2': 4, shield: 3, hot: 4, lose: 11, reverse: 5 },
-    hot1: { miss: 70, '+2': 10, '+3': 10, '+5': 6, x2: 4 }, hot2: { miss: 62, '+3': 10, '+5': 13, '+10': 8, x2: 5, x3: 2 },
+    hot1: { miss: 67, '+2': 10, '+3': 10, '+5': 6, x2: 4, reverse: 3 }, hot2: { miss: 60, '+3': 10, '+5': 13, '+10': 8, x2: 5, x3: 2, reverse: 2 },
   }, s = L.newSave();
   for (const key of Object.keys(want)) {
     const t = boardOf(s, key);
@@ -1171,24 +1192,30 @@ test('フリップ：どの盤の配分も仕様どおり。勝負盤は19マス
   const t = boardOf(s, 'fight'), n = (k) => t.cells.filter((x) => x === k).length;
   assert.deepEqual([t.cells.length, ...Object.keys(want.fight).map(n)], [19, 3, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1]);
   const risk = (wheel) => L.flipRisk(Object.assign({}, s.flip.game, { wheel }));
-  assert.deepEqual(['start', 'fight', 'enter', 'hot1', 'hot2'].map(risk), [0, 0.16, 0, 0, 0]);
-  // 激アツステージの盤。続きやすさを変えても、当たりの内訳は同じ割合のまま。当たりとハズレは交互
-  for (const [len, a, b] of [['short', 79, 72], ['std', 70, 62], ['long', 59, 51]]) for (const [key, miss] of [['enter', 0], ['hot1', a], ['hot2', b]]) {
-    const x = L.flipTable(Object.assign({}, s.flip.game, { len }), key), hit = key === 'hot2' ? { '+3': 10, '+5': 13, '+10': 8, x2: 5, x3: 2 } : { '+2': 10, '+3': 10, '+5': 6, x2: 4 }, all = Object.values(hit).reduce((p, q) => p + q);
-    assert.equal(x.w.reduce((p, q) => p + q), FULL); near(share(x, 'miss') * 100, miss, 1e-3); assert.ok(ring(x));
-    for (const k in hit) near(share(x, k), (hit[k] / all) * (1 - miss / 100), 1e-5, `${len} ${key} ${k}`);
-    assert.ok(x.cells.every((k, i) => (key === 'enter' ? k !== 'miss' : (k === 'miss') === (i % 2 === 1))));
+  assert.deepEqual(['start', 'fight', 'enter', 'hot1', 'hot2'].map((k) => Math.round(risk(k) * 1e6) / 1e6), [0, 0.16, 0, 0.03, 0.02]);
+  // 激アツステージの盤。続きやすさを変えても、当たりの内訳は同じ割合のまま。当たりとハズレは交互で、逆払いは ×2 の隣。
+  // 逆払いがなかった頃に始めたゲーム（back が false）では、逆払いの分がハズレになる
+  for (const back of [true, false]) for (const [len, a, b] of [['short', 79, 72], ['std', 70, 62], ['long', 59, 51]]) for (const [key, other] of [['enter', 0], ['hot1', a], ['hot2', b]]) {
+    const rev = !back || key === 'enter' ? 0 : key === 'hot1' ? 3 : 2, miss = other - rev;
+    const x = L.flipTable(Object.assign({}, s.flip.game, { len, back }), key), hit = key === 'hot2' ? { '+3': 10, '+5': 13, '+10': 8, x2: 5, x3: 2 } : { '+2': 10, '+3': 10, '+5': 6, x2: 4 }, all = Object.values(hit).reduce((p, q) => p + q);
+    assert.equal(x.w.reduce((p, q) => p + q), FULL); near(share(x, 'miss') * 100, miss, 1e-3); near(share(x, 'reverse') * 100, rev, 1e-3); assert.ok(ring(x));
+    for (const k in hit) near(share(x, k), (hit[k] / all) * (1 - other / 100), 1e-5, `${len} ${key} ${k}`);
+    assert.ok(x.cells.filter((k) => k !== 'reverse').every((k, i) => (key === 'enter' ? k !== 'miss' : (k === 'miss') === (i % 2 === 1))));
+    if (rev) assert.deepEqual(x.cells.slice(x.cells.indexOf('reverse') - 1).slice(0, 3), ['x2', 'reverse', 'miss']);
   }
 });
 
-test('フリップ：標準の配分の平均・標準偏差・確率と、途中の期待値が仕様の値と一致する', () => {
-  for (const [len, limit, avg, sd, plus, hot, max] of [['std', 30, 4.833, 8.883, 64, 9.6, 6.39], ['std', 50, 5.366, 11.64, 63.3, 9.82, 3.43], ['std', 100, 6.062, 16.311, 62.9, 9.95, 1.46], ['short', 100, 5.163, 13.966, 62.9, 9.95, 0.91], ['long', 100, 7.746, 20.461, 62.9, 9.95, 2.99]]) {
+test('フリップ：標準の配分の平均・標準偏差・確率と、途中の期待値が、別の方法で求めた値と一致する', () => {
+  for (const [len, limit, avg, sd, plus, hot, max] of [['std', 30, 4.4919, 8.952, 62.768, 9.6, 6.158], ['std', 50, 4.8587, 11.6363, 61.874, 9.82, 3.244], ['std', 100, 5.3049, 16.0761, 61.327, 9.95, 1.337], ['short', 100, 4.7286, 13.9583, 61.591, 9.95, 0.889], ['long', 100, 6.3891, 19.8004, 60.98, 9.95, 2.562]]) {
     const r = L.flipStats(fset({ len, limit }));
-    near(r.avg, avg, 0.001); near(r.sd, sd, 0.001); near(r.plus * 100, plus, 0.06); near(r.hot * 100, hot, 0.006); near(r.max * 100, max, 0.006);
+    near(r.avg, avg, 0.001); near(r.sd, sd, 0.001); near(r.plus * 100, plus, 0.002); near(r.hot * 100, hot, 0.006); near(r.max * 100, max, 0.006);
   }
   const g = L.newSave().flip.game, look = (wheel, P, shield, stage) => L.flipOutlook(Object.assign({}, g, { wheel, P, shield, stage: stage || null })), st = (t, left) => ({ from: 1, t, left });
-  for (const [P, E] of [[5, 24.669], [10, 31.353], [20, 43.548]]) for (const sh of [false, true]) near(look('enter', P, sh, st(0, 3)), E, 0.001, '盾の有無で変わらない');
-  near(look('hot1', 10, false, st(1, 1)), 17.626, 0.001); near(look('hot2', 20, true, st(3, 3)), 48.419, 0.001); near(look('hot2', 20, false, st(9, 3)), 48.419, 0.001);
+  for (const [P, E] of [[5, 17.316], [10, 22.294], [20, 31.5987]]) for (const sh of [false, true]) near(look('enter', P, sh, st(0, 3)), E, 0.001, '盾の有無で変わらない');
+  near(look('hot1', 10, false, st(1, 1)), 14.1619, 0.001); near(look('hot2', 20, true, st(3, 3)), 36.9562, 0.001); near(look('hot2', 20, false, st(9, 3)), 36.9562, 0.001);
+  // 逆払いがなかった頃に始めたゲームは、前のまま
+  const old = (wheel, P, stage) => L.flipOutlook(Object.assign({}, g, { back: false, wheel, P, stage }));
+  near(old('enter', 10, st(0, 3)), 31.353, 0.001); near(old('hot1', 10, st(1, 1)), 17.626, 0.001); near(old('hot2', 20, st(3, 3)), 48.419, 0.001);
   near(look('start', 0, false), L.flipStats(fset()).avg, 1e-6);
   // 勝負盤の期待値は、1回先の期待値の平均と一致する（激アツは、突入した時点の平均）
   const t = g.table;
@@ -1196,17 +1223,17 @@ test('フリップ：標準の配分の平均・標準偏差・確率と、途�
     const x = L.flipStep(P, sh, k, 100), v = x.end === 'lose' ? 0 : x.end === 'reverse' ? -P : x.end ? x.P : x.hot ? look('enter', P, sh, st(0, 3)) : look('fight', x.P, x.shield);
     return a + (t.w[i] / FULL) * v;
   }, 0), 1e-6);
-  // 平均連チャン数と、次も当たる確率
-  for (const [len, n, a, b] of [['short', 2.16, 51, 63], ['std', 3.23, 66, 76], ['long', 5.06, 79, 87]]) {
-    near(L.flipStats(fset({ len })).run, n, 0.006); const p = (t) => L.flipNext({ wheel: L.stageKey(t), len, stage: st(t, 3) }) * 100;
-    near(p(1), a, 0.6); near(p(3), b, 0.6);
+  // 平均連チャン数・途中で逆払いになる確率と、次も当たる確率
+  for (const [len, n, back, a, b, c, d] of [['short', 2.0877, 12.983, 49.09, 61.32, 50.7, 62.68], ['std', 3.0388, 15.642, 63.57, 74.48, 65.7, 76.17], ['long', 4.6136, 19.132, 76.82, 84.77, 79.46, 86.73]]) {
+    const r = L.flipStats(fset({ len })); near(r.run, n, 0.001); near(r.back * 100, back, 0.002); const p = (t, back) => L.flipNext({ wheel: L.stageKey(t), len, back, stage: st(t, 3) }) * 100;
+    near(p(1, true), a, 0.01); near(p(3, true), b, 0.01); near(p(1, false), c, 0.01); near(p(3, false), d, 0.01);
   }
   assert.equal(L.flipStats(fset({ items: [{ k: 'stop', p: 500 }, { k: '+1', p: 500 }] })).run, null, '激アツがない盤');
 });
 
-test('フリップ：平均値と分散度を動かしたときの標準偏差が、仕様の値と一致する', () => {
+test('フリップ：平均値と分散度を動かしたときの標準偏差が、決めた値と一致する', () => {
   const std = L.flipStats(fset()).avg;
-  for (const [spread, sd] of [[0, 13.078], [50, 16.311], [100, 25.664]]) { const r = L.flipStats(L.changeFlip(L.newSave(), { spread }).flip.settings); near(r.sd, sd, 0.001); near(r.avg, std, 1e-6); }
+  for (const [spread, sd] of [[0, 12.2927], [50, 16.0761], [100, 26.4997]]) { const r = L.flipStats(L.changeFlip(L.newSave(), { spread }).flip.settings); near(r.sd, sd, 0.001); near(r.avg, std, 1e-6); }
 });
 
 test('フリップ：分散度を0から100まで動かしても、平均はずれず、標準偏差は下がらず、固定した項目とSTOPの下限は守る', () => {
@@ -1220,7 +1247,7 @@ test('フリップ：分散度を0から100まで動かしても、平均はず�
     let last = -1;
     for (let spread = 0; spread <= 100; spread += 5) {
       const t = L.changeFlip(s, { spread }), q = t.flip.settings, r = L.flipStats(q), b = boardOf(t, 'fight');
-      near(r.avg, avg, 1e-6); assert.ok(r.sd >= last - 1e-9, `${JSON.stringify(set)} 分散度${spread}: ${last} → ${r.sd}`); last = r.sd;
+      near(r.avg, avg, 1e-6); assert.ok(r.sd >= last * (L.flipSpreads(q) ? 1 : 1 - 2e-5) - 1e-9, `${JSON.stringify(set)} 分散度${spread}: ${last} → ${r.sd}`); last = r.sd;
       for (const x of set.pins || []) assert.equal(r.odds.find((y) => y.k === x.k).p, x.p / 1000);
       assert.ok(ring(b));
       for (const x of r.odds) { assert.ok(x.p >= (x.k === 'stop' ? 0.05 : 0.005) - 1e-9, `${x.k} ${x.p}`); near(share(b, x.k), x.p, 2e-6); }
@@ -1236,7 +1263,7 @@ test('フリップ：平均連チャン数を指定しても平均はずれず�
     assert.ok(sd[0] < sd[1] && sd[1] < sd[2]);
   }
   const r = L.flipTurnsRange(fset());
-  near(r.min, 2.55, 0.005); near(r.max, 5.78, 0.005);
+  near(r.min, 2.55, 0.005); near(r.max, 5.83, 0.005);
   // 自動に戻すと、元の盤になる
   const s = L.changeFlip(L.newSave(), { turns: 4.5 });
   assert.notDeepEqual(s.flip.game.table, board); assert.deepEqual(L.changeFlip(s, { turns: null }).flip.game.table, board);
@@ -1294,7 +1321,7 @@ test('フリップ：平均値は選べる範囲に収まる。上限を変え�
   assert.ok(top < 30 && L.flipRange(fset()).min < 0);
   // 標準の平均に戻せば「指定なし」。分散度だけを動かしたときは、そのときの平均を保つ
   s = L.changeFlip(L.newSave(), { spread: 20 });
-  near(s.flip.settings.avg, 6.062, 0.001);
+  near(s.flip.settings.avg, 5.3049, 0.001);
   assert.equal(L.changeFlip(s, { spread: 50 }).flip.settings.avg, null);
   for (const bad of [{ avg: NaN }, { avg: 'x' }, { spread: 'x' }, { spread: NaN }]) assert.deepEqual(L.changeFlip(s, bad).flip.settings, s.flip.settings);
   assert.equal(L.changeFlip(s, { spread: 500 }).flip.settings.spread, 100);
@@ -1425,22 +1452,36 @@ test('激アツステージ：突入盤で必ず当たり、3回続けて外れ�
   }
 });
 
-test('激アツステージ：実際の処理で3万回入っても、入ったときより点数が減ったり、0以下で終わったりしない。収支の合計は0', () => {
-  for (const [len, limit, n] of [['std', 100, 2], ['short', 30, 3], ['long', 50, 10]]) {
-    const first = F0({ len, limit, pay: 'all' }, n);
+test('激アツステージ：逆払いに止まると、盾があっても、獲得予定の点数を払って終わる。突入盤にはない', () => {
+  for (const sh of [false, true]) for (const [wheel, stage] of [['hot1', { from: 5, t: 2, left: 3 }], ['hot2', { from: 5, t: 6, left: 1 }]]) {
+    const a = F0({}, 4), s0 = flipAt(Object.assign({}, a, { flip: Object.assign({}, a.flip, { game: Object.assign({}, a.flip.game, { payers: [2, 3] }) }) }), 20, sh, wheel, stage);
+    const s = reload(flipTo(s0, 'reverse')), g = s.flip.game, f = g.finished, e = { n: stage.t, from: 5, to: 20, super: wheel === 'hot2' };
+    assert.deepEqual([f.result, f.pay, f.delta, f.stage, sums(s)], ['reverse', 2000, -4000, e, [-4000, 2000, 2000, 0]]);
+    assert.deepEqual([g.shield, g.P, g.steps.map((x) => x.k), s.flip.history[0].stage, s.flip.best], [sh, 20, ['+1', 'reverse'], e, stage.t]);
+    assert.deepEqual(sums(reload(L.undoFlip(s, g.id))), [0, 0, 0, 0]);
+  }
+  assert.ok(!boardOf(L.newSave(), 'enter').cells.includes('reverse'));
+});
+
+test('激アツステージ：実際の処理で3万回入っても、点数は減らず、0以下で終わるのは逆払いだけ。収支の合計は0', () => {
+  for (const [len, limit, n, back] of [['std', 100, 2, true], ['short', 30, 3, true], ['long', 50, 10, true], ['std', 100, 2, false]]) {
+    const made = F0({ len, limit, pay: 'all' }, n), first = Object.assign({}, made, { flip: Object.assign({}, made.flip, { game: Object.assign({}, made.flip.game, { back }) }) });
+    let lost = 0;
     for (let i = 0; i < 10000; i++) {
       const P = 1 + (i % (limit - 1)), key = flipAt(first, P, i % 2 === 0, 'enter', { from: P, t: 0, left: 3 });
       let s = key, misses = 0;
       while (!s.flip.game.finished) {
         const g = s.flip.game; s = L.beginFlip(s); const k = s.flip.game.pending.cell; s = L.commitFlip(s, s.flip.game.pending.id).save;
-        const q = s.flip.game; misses = k === 'miss' ? misses + 1 : 0;
-        assert.ok(q.P >= g.P && q.stage.from === P && (k === 'miss' ? q.P === g.P && q.stage.t === g.stage.t : q.P > g.P && q.stage.t === g.stage.t + 1));
+        const q = s.flip.game, out = k === 'miss' || k === 'reverse'; misses = k === 'miss' ? misses + 1 : k === 'reverse' ? misses : 0;
+        assert.ok(q.P >= g.P && q.stage.from === P && (out ? q.P === g.P && q.stage.t === g.stage.t : q.P > g.P && q.stage.t === g.stage.t + 1));
         assert.equal(q.stage.left, 3 - misses); if (!q.finished) assert.equal(q.wheel, q.stage.t < 3 ? 'hot1' : 'hot2');
       }
-      const f = s.flip.game.finished;
-      assert.ok(['stage', 'max'].includes(f.result) && f.delta > 0 && f.stage.n >= 1 && f.stage.to > P); assert.equal(f.result === 'max', s.flip.game.P === limit);
+      const f = s.flip.game.finished, rev = f.result === 'reverse';
+      if (rev) lost++;
+      assert.ok(['stage', 'max', 'reverse'].includes(f.result) && (rev ? back && f.delta < 0 && f.pay === s.flip.game.P * 100 : f.delta > 0) && f.stage.n >= 1 && f.stage.to > P); assert.equal(f.result === 'max', s.flip.game.P === limit);
       assert.equal(sums(s).reduce((a, b) => a + b), 0);
     }
+    assert.equal(lost > 0, back);
   }
 });
 
@@ -1459,7 +1500,7 @@ test('激アツの続きやすさ：平均値の指定を保つ。ゲームの�
 });
 
 test('激アツステージになる前の保存データを、途中・回転中・終了後・編集済みのどれからでも引き継ぐ', () => {
-  const was = (s) => { const o = keep(s), F = o.flip; delete F.settings.len; delete F.settings.rev; delete F.best; delete F.game.len; delete F.game.stage; for (const h of F.history) delete h.stage; if (F.last) delete F.last.best; return o; };
+  const was = (s) => { const o = keep(s), F = o.flip; delete F.settings.len; delete F.settings.rev; delete F.best; delete F.game.len; delete F.game.back; delete F.game.stage; for (const h of F.history) delete h.stage; if (F.last) delete F.last.best; return o; };
   const hot = flipAt(F0({}, 3), 12, true, 'hot'); hot.flip.game.payers = [2];
   // 激アツ盤へ移っただけ：突入盤から
   let s = L.sanitize(was(hot)); reload(s);
@@ -1472,7 +1513,7 @@ test('激アツステージになる前の保存データを、途中・回転�
     const a = reload(L.commitFlip(s, 'p').save).flip.game; assert.deepEqual([a.P, a.wheel, a.stage, a.shield], [P, 'hot1', { from: 12, t: 1, left: 3 }, true]);
   }
   const o = was(flipAt(F0(), 60, false, 'hot')); o.flip.game.pending = { id: 'p', wheel: 'hot', index: L.flipTable(o.flip.game, 'hot').cells.indexOf('x5'), cell: 'x5', offset: 0 };
-  s = reload(L.commitFlip(L.sanitize(o), 'p').save); assert.deepEqual([s.flip.game.finished.result, s.flip.game.finished.stage], ['max', { n: 1, from: 60, to: 100, super: false }]); near(L.flipNext(s.flip.game), 1 - 0.7 ** 3, 1e-4);
+  s = reload(L.commitFlip(L.sanitize(o), 'p').save); assert.deepEqual([s.flip.game.finished.result, s.flip.game.finished.stage], ['max', { n: 1, from: 60, to: 100, super: false }]); near(L.flipNext(s.flip.game), 1 - 0.7 ** 3, 1e-4);      // 逆払いのない、前の版の盤のまま
   // 勝負盤の途中：始めたときの盤のまま。盾なども変わらない
   const mid = was(flipAt(F0(), 9, true)), t = mid.flip.game.table = L.flipTable(L.changeFlip(L.newSave(), { avg: 9, spread: 80 }).flip.game, 'fight');
   s = reload(L.sanitize(mid)); assert.deepEqual([s.flip.game.table, s.flip.game.P, s.flip.game.shield, s.flip.game.stage], [t, 9, true, null]); assert.equal(flipTo(s, 'hot').flip.game.wheel, 'enter');
@@ -1486,6 +1527,22 @@ test('激アツステージになる前の保存データを、途中・回転�
   const pin = old({ pins: [{ k: 'hot', p: 20 }] }); near(L.flipStats(pin.settings).odds.find((x) => x.k === 'lose').p, 0.1, 1e-9); assert.equal(pin.settings.items.length, 14);
   // 壊れたステージ
   for (const bad of [{ from: 0, t: 1, left: 3 }, { from: 99, t: 1, left: 3 }, { from: 5, t: 3, left: 3 }, { from: 5, t: 1, left: 0 }, { from: 5, t: 1, left: 4 }, {}, 'x', null]) { const x = keep(flipAt(F0(), 20, false, 'hot1', { from: 5, t: 1, left: 2 })); x.flip.game.stage = bad; assert.equal(L.sanitize(x).flip.game.P, 0, JSON.stringify(bad)); }
+});
+
+test('激アツステージに逆払いがなかった頃のゲームは、盤も期待値もそのまま最後まで続ける', () => {
+  const strip = (s) => { const o = keep(s); delete o.flip.game.back; return o; };
+  for (const [wheel, stage] of [['enter', { from: 9, t: 0, left: 3 }], ['hot1', { from: 9, t: 1, left: 2 }], ['hot2', { from: 3, t: 4, left: 3 }], ['fight', null]]) {
+    const s = reload(L.sanitize(strip(flipAt(F0(), 9, false, wheel, stage))));
+    assert.deepEqual([s.flip.game.back, s.flip.game.wheel, s.flip.game.P], [false, wheel, 9]);
+    if (wheel !== 'fight') assert.ok(!boardOf(s).cells.includes('reverse'));
+  }
+  // 回転中：同じマスに止まる。勝負盤から激アツに入っても、逆払いのない盤のまま
+  const on = strip(flipAt(F0(), 9, false, 'hot1', { from: 9, t: 1, left: 1 })), cells = L.flipTable(Object.assign({}, on.flip.game, { back: false }), 'hot1').cells;
+  cells.forEach((cell, index) => { const o = keep(on); o.flip.game.pending = { id: 'p', wheel: 'hot1', index, cell, offset: 0.2, omen: null }; const s = reload(L.sanitize(o)); assert.equal(s.flip.game.pending.index, index); const r = L.commitFlip(s, 'p'); assert.equal(r.outcome.cell, cell); reload(r.save); });
+  const hot = flipTo(L.sanitize(strip(flipAt(F0(), 9))), 'hot'); assert.deepEqual([hot.flip.game.back, boardOf(hot, 'hot1').cells.includes('reverse')], [false, false]);
+  // 次のゲームと、始める前のゲームは、新しい盤になる
+  const end = flipTo(L.sanitize(strip(flipAt(F0(), 9))), 'stop'); assert.equal(L.clearFlip(end).flip.game.back, true);
+  assert.deepEqual(L.sanitize(strip(L.newSave())).flip.game.back, true);
 });
 
 test('フリップ：上限に達したらMAXとして終わる', () => {
@@ -1742,18 +1799,18 @@ test('フリップ：どの盤も、100万回の抽選の割合が配分の±0.2
   }
 });
 
-test('フリップ：実際の処理で100万ゲーム。平均6.06倍・激アツの平均連チャン3.23', () => {
+test('フリップ：実際の処理で100万ゲーム。平均5.30倍・激アツの平均連チャン3.04', () => {
   const N = 1e6, want = L.flipStats(fset()), first = F0({ base: 1 }), game = first.flip.game;
-  let total = 0, plus = 0, max = 0, hot = 0, run = 0;
+  let total = 0, plus = 0, max = 0, hot = 0, run = 0, back = 0;
   for (let i = 0; i < N; i++) {
     let s = first;
     while (!s.flip.game.finished) { s = L.beginFlip(s); s = L.commitFlip(s, s.flip.game.pending.id).save; }
     const f = s.flip.game.finished;
     total += f.delta; if (f.delta > 0) plus++; if (f.result === 'max') max++;
-    if (f.stage) { hot++; run += f.stage.n; assert.ok(f.delta > 0); }
+    if (f.stage) { hot++; run += f.stage.n; if (f.delta < 0) back++; assert.equal(f.delta < 0, f.result === 'reverse'); }
   }
   assert.equal(first.flip.game, game);
-  near(total / N, want.avg, 0.07); near(run / hot, 3.23, 0.03); near((plus / N) * 100, want.plus * 100, 0.25); near((hot / N) * 100, want.hot * 100, 0.15); near((max / N) * 100, want.max * 100, 0.08);
+  near(total / N, want.avg, 0.07); near(run / hot, 3.039, 0.03); near(back / hot, want.back, 0.006); near((plus / N) * 100, want.plus * 100, 0.25); near((hot / N) * 100, want.hot * 100, 0.15); near((max / N) * 100, want.max * 100, 0.08);
 });
 
 /* ---------------- 予告 ---------------- */
@@ -1781,7 +1838,7 @@ test('予告：良い結果の決め方', () => {
   assert.deepEqual(L.goodFlip('fight', ['+4', '+5', '+20', 'x2', 'x3', 'shield', 'hot', '-5', '/2', 'stop', 'lose'], false), [false, true, true, false, true, true, true, false, false, false, false]);
   assert.deepEqual(L.goodFlip('fight', ['shield', 'hot'], true), [false, true]);      // 盾を持っていれば、盾のマスは＋3
   assert.deepEqual(L.goodFlip('start', ['+5'], false).concat(L.goodFlip('enter', ['x2', '+5'], false)), [false, false, false]);
-  for (const key of ['hot1', 'hot2']) assert.deepEqual(L.goodFlip(key, ['+2', 'miss', 'x2', '+10'], false), [true, false, true, true], '激アツ中は、当たりすべて');
+  for (const key of ['hot1', 'hot2']) assert.deepEqual(L.goodFlip(key, ['+2', 'miss', 'x2', '+10', 'reverse'], false), [true, false, true, true, false], '激アツ中は、当たりすべて');
 });
 
 test('予告：スタート盤・突入盤・良い結果のない盤では出ない。回転前に保存し、再読込で変わらない', () => {
