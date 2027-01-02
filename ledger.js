@@ -390,6 +390,8 @@
     const w = writeBook(store, key, (b) => putRecord(b, pack(next, t)));
     return w.error ? fail(w.error) : { save: unseat(Object.assign({}, save, { session: next })), book: w.book, raw: w.raw, id: s.id, error: null };
   }
+  /** 開いているセッションを、記録に残さずに消す。フリップの参加者と収支は、始める前に戻す */
+  const discard = (save) => (!save.session || L.flipOn(save.flip.game) ? save : unseat(save));
   /** 保管まで終わったのに、開いたまま残ったセッション（消す前に閉じられたとき）を片付ける */
   const recover = (save, b) => (save.session && !L.flipOn(save.flip.game) && b.list.some((r) => r.id === save.session.id) ? unseat(save) : save);
 
@@ -402,8 +404,8 @@
     memo.set(r, x);
     return x;
   }
-  /** 期間：'all' すべて・'year' 今年・'month' 今月 */
-  const during = (b, span, today) => (span === 'all' ? b.list : b.list.filter((r) => r.d.startsWith(today.slice(0, span === 'year' ? 4 : 7))));
+  /** 通算に入れるセッション。期間：'all' すべて・'year' 今年・'month' 今月、'pick' 選んだ id（ids）だけ */
+  const during = (b, span, today, ids) => (span === 'all' ? b.list : span === 'pick' ? b.list.filter((r) => ids.has(r.id)) : b.list.filter((r) => r.d.startsWith(today.slice(0, span === 'year' ? 4 : 7))));
   /** 通算。flip を true にすると、フリップだけの増減（精算方法によらない）で数える */
   function ranking(list, flip) {
     const m = new Map();
@@ -502,7 +504,7 @@
     CONFIG, cleanName, cleanTitle, amount, limitOf, isDate, dayOf,
     tally, rowOf, overBy, levelOf, flipRows, addIn, addOut, editEntry, removeEntry, setLimit, setBy, setDraft, setHead, rename, inUse, waiting, settle,
     start, join, drop, change, seat, unseat, counts, playingNow, risky, beginFlip, commitFlip, clearFlip, undoFlip, tidy,
-    pack, unpack, newBook, readBook, writeBook, finish, recover, editRoster, inList, nameIn, putRecord, removeRecord, review, during, ranking, lines,
+    pack, unpack, newBook, readBook, writeBook, finish, discard, recover, editRoster, inList, nameIn, putRecord, removeRecord, review, during, ranking, lines,
     needExport, exportJson, exportCsv, readFile, merge, report,
   };
 });

@@ -494,3 +494,34 @@ test('SPIN の前の注意：1ゲームの最大の支払いが、残りを超�
   assert.deepEqual(K.risky(Object.assign({}, s, { session: Object.assign({}, s.session, { by: 'chip' }) })), []);
   assert.deepEqual(K.risky(L.newSave()), []);
 });
+
+test('通算は、選んだセッションだけでも出せる。消した記録は数えない', () => {
+  const ppl = ['A', 'B'].map((name) => ({ id: `id${name}xx`, name, limit: null, off: false }));
+  let b = K.newBook();
+  b = Object.assign({}, b, { roster: ppl });
+  [1000, 200, -500].forEach((v, i) => {
+    let s = K.start(L.newSave(), { date: `2027-01-0${i + 1}`, name: '', buy: 3000, by: 'app', players: ppl, first: true, t: i + 1 });
+    s = K.change(s, K.addOut, ppl[0].id, 3000 + v, 5); s = K.change(s, K.addOut, ppl[1].id, 3000 - v, 5);
+    b = K.putRecord(b, K.pack(s.session, 9));
+  });
+  const ids = b.list.map((r) => r.id), sum = (x, set) => { const r = K.ranking(K.during(x, 'pick', '2027-01-05', new Set(set)), false).find((y) => y.id === ppl[0].id); return r ? r.sum : null; };
+  assert.equal(sum(b, ids), 700);
+  assert.equal(sum(b, [ids[0], ids[2]]), 500);
+  assert.equal(sum(b, [ids[1]]), 200);
+  assert.equal(sum(b, []), null);
+  const less = K.removeRecord(b, ids[0]);
+  assert.equal(sum(less, ids), -300);      // 消した id が選んだ中に残っていてもよい
+  assert.deepEqual(K.readBook(JSON.stringify(less)), less);
+});
+
+test('開いているセッションを消すと、フリップは始める前に戻る。ゲーム中は消せない', () => {
+  const was = L.newSave(), ppl = ['A', 'B', 'C'].map((name) => ({ id: `id${name}xx`, name, limit: null }));
+  const s = K.start(was, { date: '2027-01-02', name: '', buy: 3000, by: 'app', players: ppl, first: true, t: 1 });
+  const gone = K.discard(s);
+  assert.equal(gone.session, null);
+  assert.deepEqual(gone.flip.people, was.flip.people);
+  assert.equal(K.discard(was), was);
+  const on = K.beginFlip(L.changeFlip(L.pickFlip(s, s.session.players[0].fid), { pay: 'all' }), 0);
+  assert.ok(L.flipOn(on.flip.game));
+  assert.equal(K.discard(on), on);
+});

@@ -37,6 +37,16 @@
       return true;
     }
 
+    /* 通算で選んだセッション。回すたびの保存とは別の、小さいキーに残す */
+    const PICK = `${host.key}.pick`;
+    let chosen = new Set();
+    try { const x = JSON.parse(store.getItem(PICK)); if (Array.isArray(x)) chosen = new Set(x.filter((y) => typeof y === 'string')); } catch (e) { /* 読めないときは、選んでいない状態から */ }
+    function choose(ids) {
+      const has = new Set(load().list.map((r) => r.id));
+      chosen = new Set([...ids].filter((x) => has.has(x)));
+      try { store.setItem(PICK, JSON.stringify([...chosen])); } catch (e) { /* 保存できなくても、閉じるまでは使える */ }
+    }
+
     const session = () => host.save.session;
     const day = (d) => d.replace(/-0?/g, '/');
     const clock = (t) => { const d = new Date(t); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
@@ -225,14 +235,14 @@
      * ================================================================ */
     const PAGES = {
       now() { return session() ? pageLive() : pageHome(); },
-      start: pageStart, finish: pageFinish, list: pageList, one: pageOne, rank: pageRank, names: pageNames,
+      start: pageStart, finish: pageFinish, list: pageList, wipe: pageWipe, one: pageOne, rank: pageRank, names: pageNames,
     };
     function render(keep) {
       load();
       const s = session();
       if (at.p === 'finish' && !s) at = { p: 'now' };
       if (at.p === 'start' && s) at = { p: 'now' };
-      if (at.p === 'one' && !recordOf(at.id)) at = { p: 'list' };
+      if ((at.p === 'one' && !recordOf(at.id)) || (at.p === 'wipe' && !load().list.length)) at = { p: 'list' };
       const top = keep ? area.scrollTop : 0, v = PAGES[at.p](), sub = !TABS.some((x) => x[0] === at.p);
       nav.hidden = sub;
       head.hidden = !sub;
@@ -370,16 +380,33 @@
     }
 
     /* ---- 終わったセッション ---- */
-    function row(r) {
+    /** 一覧の1行。on を渡すと、選ぶための行（チェック付き）になる */
+    function row(r, act2 = 'one', on) {
       const t = K.review(r), top = t.rows[0], name = nameOf();
-      return `<li><button type="button" data-do="one" data-id="${r.id}"><span><b>${day(r.d)}<small>${t.rows.length}人</small></b>${r.n ? `<small>${esc(r.n)}</small>` : ''}${t.diff ? `<em>差 ${fmt(t.diff)}点</em>` : ''}</span><span class="win"><small>${top.net > 0 ? `勝ち ${esc(name(top.id, top.name))}` : '勝った人なし'}</small>${money(top.net, 'n')}</span></button></li>`;
+      return `<li><button type="button" data-do="${act2}" data-id="${r.id}"${on === undefined ? '' : ` aria-pressed="${on}"`}>${on === undefined ? '' : '<i class="ck" aria-hidden="true"></i>'}<span class="what"><b>${day(r.d)}<small>${t.rows.length}人</small></b>${r.n ? `<small>${esc(r.n)}</small>` : ''}${t.diff ? `<em>差 ${fmt(t.diff)}点</em>` : ''}</span><span class="win"><small>${top.net > 0 ? `勝ち ${esc(name(top.id, top.name))}` : '勝った人なし'}</small>${money(top.net, 'n')}</span></button></li>`;
     }
+    const rowsOf = (list, act2, set) => `<ul class="bk-list">${list.slice().reverse().map((r) => row(r, act2, set && set.has(r.id))).join('')}</ul>`;
+    /** 1行を押すたびに、一覧を全部は作り直さない */
+    function tick(b, set) {
+      const { id } = b.dataset, on = !set.has(id);
+      if (on) set.add(id); else set.delete(id);
+      b.setAttribute('aria-pressed', on);
+    }
+    const allOf = (set) => { const list = load().list; return list.length > 0 && list.every((r) => set.has(r.id)) ? 'すべて外す' : 'すべて選ぶ'; };
+    const flipAll = (set) => (allOf(set) === 'すべて外す' ? new Set() : new Set(load().list.map((r) => r.id)));
     function pageList() {
       const list = load().list;
       return {
-        html: `${askExport()}${list.length ? `<ul class="bk-list">${list.slice().reverse().map(row).join('')}</ul>` : '<p class="note bk-none">まだ記録がありません。セッションを終えると、ここに残ります。</p>'}<p class="note">${KEEP}</p>`,
-        bar: btn('data', '書き出し・読み込み', 'plain'),
+        html: `${askExport()}${list.length ? `<p class="note">セッションを押すと、結果を見て直せます。</p>${rowsOf(list, 'one')}` : '<p class="note bk-none">まだ記録がありません。セッションを終えると、ここに残ります。</p>'}<p class="note">${KEEP}</p>`,
+        bar: `${list.length ? btn('wipe', '選んで消す', 'reset') : ''}${btn('data', '書き出し・読み込み', 'plain')}`,
       };
+    }
+    /* ---- 記録を選んで消す ---- */
+    const wipeBar = () => `${btn('wipeAll', allOf(at.sel), 'plain')}${btn('wipeGo', at.sel.size ? `${at.sel.size}件を消す` : '消す', 'reset', at.sel.size ? '' : ' disabled')}`;
+    function pageWipe() {
+      const list = load().list;
+      at.sel = new Set([...at.sel].filter((id) => list.some((r) => r.id === id)));
+      return { title: '消すセッションを選ぶ', html: `<p class="note">消したいセッションを押して選びます。</p>${rowsOf(list, 'wipeOne', at.sel)}`, bar: wipeBar() };
     }
     function pageOne() {
       const r = recordOf(at.id), t = K.review(r), name = nameOf(), who = (id) => esc(name(id, (t.rows.find((x) => x.id === id) || {}).name));
@@ -406,13 +433,14 @@
 
     /* ---- 通算 ---- */
     function pageRank() {
-      const list = K.during(load(), span, todayOf()), rank = K.ranking(list, onlyFlip), name = nameOf(), ids = rank.map((x) => x.id);
+      const list = K.during(load(), span, todayOf(), chosen), rank = K.ranking(list, onlyFlip), name = nameOf(), ids = rank.map((x) => x.id);
       lines = [0, 1, 2].map((i) => (ids.includes(lines[i]) ? lines[i] : null));
       if (!lines.some(Boolean)) lines = [0, 1, 2].map((i) => ids[i] || null);
       const seg = (act2, v, all, label) => `<div class="seg" role="group" aria-label="${label}">${all.map(([k, n]) => `<button type="button" data-do="${act2}" data-v="${k}" aria-pressed="${v === k}">${n}</button>`).join('')}</div>`;
       return {
-        html: `<div class="bk-filter">${seg('span', span, [['all', 'すべて'], ['year', '今年'], ['month', '今月']], '期間')}${seg('kind', onlyFlip ? 'flip' : 'net', [['net', '収支'], ['flip', 'フリップだけ']], '数えるもの')}</div>
-          ${rank.length ? `<div id="bkChart" class="bk-chart"></div><h3>順位（${list.length}回のセッション）</h3><ol class="bk-rank">${rank.map((x, i) => { const k = lines.indexOf(x.id); return `<li><button type="button" data-do="line" data-p="${x.id}" aria-pressed="${k >= 0}"${k >= 0 ? ` data-c="${k}"` : ''}><i>${i + 1}</i><b data-fit>${esc(name(x.id, x.name))}</b>${money(x.sum, 'n')}<small>${[`${x.n}回${onlyFlip ? `・${x.games}ゲーム` : ''}`, `プラス ${Math.round(x.rate * 100)}%`, `平均 ${signed(Math.round(x.avg))}`, `最高 ${signed(x.max)}`, `最低 ${signed(x.min)}`].map((y) => `<span>${y}</span>`).join('')}</small></button></li>`; }).join('')}</ol><p class="note">人を押すと、グラフに出す人を選べます（${C.compare}人まで）。${onlyFlip ? 'フリップの増減を、精算方法に関係なく数えます。' : ''}終わっていないセッションは入りません。</p>` : `<p class="note bk-none">この期間の記録は、まだありません。</p>`}`,
+        html: `<div class="bk-filter">${seg('span', span, [['all', 'すべて'], ['year', '今年'], ['month', '今月'], ['pick', '選ぶ']], '通算に入れるセッション')}${seg('kind', onlyFlip ? 'flip' : 'net', [['net', '収支'], ['flip', 'フリップだけ']], '数えるもの')}</div>
+          ${span === 'pick' && load().list.length ? `<button type="button" class="bk-sum bk-chose" data-do="span" data-v="pick"><span><b>${list.length ? `選んだ${list.length}回のセッション` : 'セッションを選んでください'}</b>${list.length ? `<small>${[...new Set([list[0].d, list.at(-1).d])].map(day).join('〜')}</small>` : '<small>選んだセッションだけで、順位とグラフを出します</small>'}</span><i>${list.length ? '選び直す' : '選ぶ'} ›</i></button>` : ''}
+          ${rank.length ? `<div id="bkChart" class="bk-chart"></div><h3>順位（${list.length}回のセッション）</h3><ol class="bk-rank">${rank.map((x, i) => { const k = lines.indexOf(x.id); return `<li><button type="button" data-do="line" data-p="${x.id}" aria-pressed="${k >= 0}"${k >= 0 ? ` data-c="${k}"` : ''}><i>${i + 1}</i><b data-fit>${esc(name(x.id, x.name))}</b>${money(x.sum, 'n')}<small>${[`${x.n}回${onlyFlip ? `・${x.games}ゲーム` : ''}`, `プラス ${Math.round(x.rate * 100)}%`, `平均 ${signed(Math.round(x.avg))}`, `最高 ${signed(x.max)}`, `最低 ${signed(x.min)}`].map((y) => `<span>${y}</span>`).join('')}</small></button></li>`; }).join('')}</ol><p class="note">人を押すと、グラフに出す人を選べます（${C.compare}人まで）。${onlyFlip ? 'フリップの増減を、精算方法に関係なく数えます。' : ''}終わっていないセッションは入りません。</p>` : `<p class="note bk-none">${span !== 'pick' || !load().list.length ? 'この期間の記録は、まだありません。' : onlyFlip && list.length ? '選んだセッションに、フリップの記録はありません。' : ''}</p>`}`,
         after() { if (rank.length) drawChart(list, name); },
       };
     }
@@ -456,14 +484,21 @@
     /* ================================================================
      * シート（下から出る画面）
      * ================================================================ */
+    const pickBtns = () => `${btn('pickAll', allOf(chosen), 'plain')}${btn('pickDone', chosen.size ? `${chosen.size}回の通算を見る` : '閉じる', 'plain bk-go')}`;
+    const pickFoot = () => { sheetBox.querySelector('.bk-foot2').innerHTML = pickBtns(); };
     const SHEETS = {
+      pick() {
+        const list = load().list;
+        choose(chosen);
+        return list.length ? { title: '通算に入れるセッション', html: `<p class="note">選んだセッションだけで、順位とグラフを出します。</p>${rowsOf(list, 'pickOne', chosen)}<div class="bk-two bk-foot2">${pickBtns()}</div>` } : null;
+      },
       who: (o) => personSheet(o.id, o.p),
       session() {
         const s = session();
         return s && {
           title: 'セッションの設定',
           html: `<div class="bk-two in"><label>日付<input id="bkDate" class="field" type="date" value="${s.date}"></label><label>名前（任意）<input id="bkName" class="field" type="text" maxlength="${C.title * 2}" autocomplete="off" enterkeyhint="done" value="${esc(s.name)}"></label></div>
-            <div class="row"><span>1回のバイイン額</span>${btn('setBuy', fmt(s.buy), 'plain bk-val')}</div><h3>フリップの精算方法<small>（次のフリップから）</small></h3>${segBy(s.by)}<p class="note">記録したフリップの精算方法は、人のカードを押すと1ゲームずつ変えられます。</p>`,
+            <div class="row"><span>1回のバイイン額</span>${btn('setBuy', fmt(s.buy), 'plain bk-val')}</div><h3>フリップの精算方法<small>（次のフリップから）</small></h3>${segBy(s.by)}<p class="note">記録したフリップの精算方法は、人のカードを押すと1ゲームずつ変えられます。</p>${btn('discard', 'このセッションを消す', 'reset')}`,
         };
       },
       head(o) {
@@ -595,7 +630,7 @@
      * 押したとき
      * ================================================================ */
     const DO = {
-      back() { go(at.p === 'one' ? (at.fresh ? 'now' : 'list') : 'now'); },
+      back() { go(at.p === 'one' ? (at.fresh ? 'now' : 'list') : at.p === 'wipe' ? 'list' : 'now'); },
       start() { newForm(); go('start'); },
       undo() { if (!undo) return; const n = undo.n; undo = null; if (act(K.removeEntry, n)) toast('元に戻しました'); refresh(); },
       who(b) { openSheet('who', { id: b.dataset.id || null, p: b.dataset.p }); },
@@ -677,8 +712,37 @@
         const id = at.id, r = recordOf(id);
         ask('この記録を消しますか？', `${day(r.d)}${r.n ? ` ${r.n}` : ''}（${r.p.length}人）を消します。通算からも消え、元に戻せません。`, '消す', () => { if (write((b) => K.removeRecord(b, id))) { toast('消しました'); go('list'); } });
       },
+      wipe() { go('wipe', { sel: new Set() }); },
+      wipeOne(b) { tick(b, at.sel); bar.innerHTML = wipeBar(); },
+      wipeAll() { at.sel = flipAll(at.sel); refresh(); },
+      wipeGo() {
+        const ids = [...at.sel], list = load().list.filter((r) => at.sel.has(r.id)).reverse(), some = list.slice(0, 3).map((r) => `${day(r.d)}${r.n ? ` ${r.n}` : ''}（${r.p.length}人）`);
+        if (!list.length) return refresh();
+        ask(`${list.length}件の記録を消しますか？`, `${some.join('、')}${list.length > 3 ? `、ほか${list.length - 3}件` : ''}を消します。通算からも消え、元に戻せません。`, '消す', () => {
+          if (!write((b) => ids.reduce((x, id) => K.removeRecord(x, id), b))) return;
+          toast(`${list.length}件を消しました`);
+          go('list');
+        });
+      },
+      discard() {
+        if (L.flipOn(host.save.flip.game)) return toast(busyTell(), true);
+        const s = session(), cash = s.log.filter((e) => e.k === 'in' || e.k === 'out').length, flips = s.log.filter((e) => e.k === 'flip').length;
+        ask('このセッションを消しますか？', `${cash || flips ? `${[cash && `バイインとアウト${cash}件`, flips && `フリップ${flips}ゲーム`].filter(Boolean).join('、')}の記録が消えます。` : ''}記録と通算には残らず、元に戻せません。フリップの参加者と収支は、始める前に戻ります。`, '消す', () => {
+          host.fresh();
+          const next = session() && session().id === s.id ? K.discard(host.save) : host.save;
+          if (next === host.save) { if (session()) toast(busyTell(), true); return refresh(); }
+          undo = null;
+          host.put(next);
+          host.closeModals();
+          go('now');
+          toast('セッションを消しました');
+        });
+      },
       // 通算
-      span(b) { span = b.dataset.v; refresh(); },
+      span(b) { span = b.dataset.v; refresh(); if (span === 'pick' && load().list.length) openSheet('pick'); },
+      pickOne(b) { tick(b, chosen); choose(chosen); pickFoot(); render(true); },
+      pickAll() { choose(flipAll(chosen)); refresh(); },
+      pickDone() { host.closeModals(); },
       kind(b) { onlyFlip = b.dataset.v === 'flip'; refresh(); },
       line(b) {
         const id = b.dataset.p, k = lines.indexOf(id), free = lines.indexOf(null);
