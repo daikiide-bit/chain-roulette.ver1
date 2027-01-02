@@ -1,7 +1,7 @@
 /* ============ 基本 ============ */
 :root {
   /* 色は skin.js の表（BASE）にある。ここには、マスの種類など意味のある色だけを置く（テーマで変えない） */
-  --m-stop: #17b868; --m-x: #f7b51d; --m-kaku: #9a3df0; --m-rev: #e8203a; --m-zero: #5d6a8b;
+  --m-stop: #0d7b45; --m-x: #f7b51d; --m-kaku: #8a34dd; --m-rev: #cf1730; --m-zero: #566384;
   --vh: 100vh;
   --u: min(1vw, .62vh, 6px);              /* 演出文字の基準単位 */
   --frame-a: var(--fr-a); --frame-b: var(--fr-b); --frame-c: var(--fr-c); --glow: var(--fr-glow);
@@ -335,6 +335,12 @@ dl > div { min-width: 0; }
 .sheet { position: relative; width: 100%; max-width: 520px; max-height: 92%; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 0 18px calc(22px + env(safe-area-inset-bottom)); background: var(--panel); border-top: 2px solid var(--gold); border-radius: 16px 16px 0 0; }
 .sheet-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; padding: 12px 0; background: var(--panel); }
 .sheet h2 { font-size: 19px; }
+/* 目次 */
+.jump { position: sticky; top: 68px; z-index: 1; display: flex; gap: 4px; margin: 0 -6px 6px; padding: 0 0 8px; background: var(--panel); box-shadow: 0 6px 8px -6px rgba(0, 0, 0, .55); }
+.jump button { position: relative; flex: 1 1 auto; height: 34px; padding: 0 3px; font-size: 13px; font-weight: 700; letter-spacing: -.03em; white-space: nowrap; color: var(--sub); border: 1px solid var(--line); border-radius: 8px; background: var(--glass); }
+.jump button::after { content: ""; position: absolute; inset: -6px -2px; }
+.jump button[aria-current=true] { color: var(--lead); border-color: var(--gold); }
+@media (max-width: 350px) { .jump { gap: 3px; } .jump button { font-size: 12px; padding: 0 1px; } }
 /* デザインの見本のカード */
 .skins { padding: 4px 0 14px; }
 .sheet .skins h3 { margin: 0 0 8px; }
@@ -362,12 +368,12 @@ fieldset:disabled { opacity: .45; }
 input[type=number] { width: 140px; height: 44px; padding: 0 12px; font-size: 18px; font-weight: 700; text-align: right; color: var(--strong); background: var(--field); border: 1px solid var(--edge); border-radius: 8px; -webkit-user-select: text; user-select: text; }
 .seg { display: flex; border: 1px solid var(--edge); border-radius: 8px; overflow: hidden; }
 .seg { background: var(--field); }
-.seg button { flex: 1 1 0; min-width: 58px; height: 42px; padding: 0 10px; font-weight: 700; }
+.seg button { flex: 1 1 0; min-width: 58px; height: 42px; padding: 0 10px; font-weight: 700; white-space: nowrap; }
 #holdSeg { flex: none; } #holdSeg button { min-width: 66px; white-space: nowrap; }
 .tune-head label { word-break: keep-all; overflow-wrap: anywhere; }
 .row label[for=reward] { word-break: keep-all; }
 #reward { width: 128px; padding: 0 10px; font-size: 17px; }
-#timingSeg { flex: none; } #timingSeg button { min-width: 42px; padding: 0 8px; }
+#timingSeg { flex: none; } #timingSeg button { min-width: 42px; padding: 0 6px; }
 #varySeg { flex: none; } #varySeg button { min-width: 94px; padding: 0 6px; font-size: 13px; white-space: nowrap; }
 .seg button + button { border-left: 1px solid var(--edge); }
 .seg button[aria-pressed=true] { color: var(--on-tab); }
@@ -618,11 +624,24 @@ select.field option, select.field optgroup { color: var(--strong); background: v
 .sh [data-k=door] { background: #0f8048; } .sh [data-k=croon] { background: #d8182f; }
 .sh [data-k=notice] { background: linear-gradient(90deg, #d93565, #b98408 35%, #1a8f51 60%, #2a7fc4 80%, #a63bb0); }
 
+/* マスをタップしたときの説明。盤の上半分か下半分に重ねる */
+.tip { position: absolute; z-index: 3; left: 4%; right: 4%; bottom: 53%; padding: 9px 14px 10px; border-radius: 12px; text-align: left; background: var(--panel); border: 1.5px solid var(--gold); box-shadow: 0 6px 20px rgba(0, 0, 0, .7); }
+.tip.low { top: 53%; bottom: auto; } .tip[hidden] { display: none; }
+.tip p { font-size: 13px; line-height: 19px; }
+.tip p:first-child { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; padding-bottom: 4px; border-bottom: 1px solid var(--hair); white-space: nowrap; }
+.tip i { flex: none; width: 14px; height: 14px; border-radius: 4px; }
+.tip b { flex: 1; min-width: 0; font-size: 18px; line-height: 24px; overflow: hidden; } .tip span { flex: none; font-size: 15px; font-weight: 700; color: var(--lead); font-variant-numeric: tabular-nums; }
+.tip p:last-child { margin-top: 2px; font-size: 16px; line-height: 21px; font-weight: 800; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; } .tip p:last-child:empty { display: none; }
+body.tipping #fx { opacity: 0; }
+.tipping .wheel .shade { opacity: .62 !important; } .tipping .wheel .lit { animation: none; opacity: .06; }
+
 /* ============ フリップ ============ */
-.fl-shield { display: flex; align-items: center; gap: 4px; padding: 2px 10px 2px 6px; font-size: 14px; font-weight: 800; white-space: nowrap; border-radius: 6px; color: var(--dim-ink); background: var(--glass-lo); border: 1px dashed var(--edge-lo); }
-.fl-shield svg { width: 17px; height: 19px; fill: none; stroke: currentColor; stroke-width: 4; }
-.fl-shield.on { color: var(--on-main); border: 1px solid var(--chip-edge); background: var(--fast-on); }
-.fl-shield.on svg { fill: var(--shield-fill); stroke: var(--on-main); stroke-width: 2.5; }
+.fl-only-top { position: relative; } #flNext { margin: 0 auto; min-width: 140px; padding-inline: 12px; }
+.fl-shield { position: absolute; z-index: 1; right: 0; top: 50%; display: flex; align-items: center; gap: 4px; height: 26px; margin-top: -13px; padding: 0 9px 0 7px; font-size: 14px; font-weight: 800; white-space: nowrap; border-radius: 13px; color: var(--on-main); border: 1px solid var(--chip-edge); background: var(--fast-on); box-shadow: 0 2px 6px rgba(0, 0, 0, .45); }
+.fl-shield[hidden] { display: none; }
+.fl-shield::after { content: ""; position: absolute; inset: -9px 0 -9px -8px; }      /* 見た目より広く押せるようにする */
+.fl-shield svg { width: 16px; height: 18px; fill: var(--shield-fill); stroke: currentColor; stroke-width: 2.5; }
+@media (max-width: 350px) { .fl-shield span { display: none; } }
 .fl-sub { display: flex; justify-content: center; align-items: center; gap: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .fl-sub span { min-width: 0; overflow: hidden; }
 .fl-sub button { position: relative; flex: none; padding: 0 8px; font-size: 12px; line-height: 17px; font-weight: 700; color: var(--lead); border: 1px solid var(--rule-max); border-radius: 5px; }
@@ -745,16 +764,15 @@ select.field option, select.field optgroup { color: var(--strong); background: v
 /* ============ デザインテーマ ============
  * 色は skin.js が変数として用意する。ここには、標準と違う形と質感だけを書く。大きさと位置は変えない。
  * 段階演出の data-theme とは別に、<html data-skin="…"> で切り替える */
-/* 背景が明るく光る場面でも読めるように、背景へ直に書いている細かい文字の下へ、背景と同じ色を薄く敷く（標準は今までどおり） */
-:root:not([data-skin=std]) .news { position: relative; border-radius: 8px; background: var(--mask); }
-:root:not([data-skin=std]) .points-of { background: linear-gradient(90deg, transparent, var(--mask) 22% 78%, transparent); }
+/* 背景が明るく光る場面でも読めるように、背景へ直に書いている細かい文字の下へ、背景と同じ色を薄く敷く */
+.news { position: relative; border-radius: 8px; background: var(--mask); }
+.points-of { background: linear-gradient(90deg, transparent, var(--mask) 22% 78%, transparent); }
 /* マスや演出の種類を表す札：色の意味は同じまま、白い文字が読める明るさまで下げる */
-:root:not([data-skin=std]) { --m-stop: #0d7b45; --m-kaku: #8a34dd; --m-rev: #cf1730; --m-zero: #566384; }
-:root:not([data-skin=std]) :is(.b-stop, .b-kakuhen, .b-reverse, .b-zero) { color: #fff; }
-:root:not([data-skin=std]) .b-fplus { background: #0b7f67; }
-:root:not([data-skin=std]) .b-fhot { background: linear-gradient(180deg, #bb5200, #a82300); }
-:root:not([data-skin=std]) .shows [data-k=door] b { background: #0f8048; }
-:root:not([data-skin=std]) :is(.shows [data-k=notice] b, .sh [data-k=notice]) { background: linear-gradient(90deg, #c02a58, #8d6200 30%, #16793f 55%, #1f6ba8 75%, #a2369f); }
+:is(.b-stop, .b-kakuhen, .b-reverse, .b-zero) { color: #fff; }
+.b-fplus { background: #0b7f67; }
+.b-fhot { background: linear-gradient(180deg, #bb5200, #a82300); }
+.shows [data-k=door] b { background: #0f8048; }
+:is(.shows [data-k=notice] b, .sh [data-k=notice]) { background: linear-gradient(90deg, #c02a58, #8d6200 30%, #16793f 55%, #1f6ba8 75%, #a2369f); }
 /* 明るい背景のカスタム：ホーム画面から開いたときの、時計などの白い文字が読めるように、上端だけ暗くする */
 /* 演出の暗転や帯は暗いままなので、その上の文字は明るい色にする */
 [data-light] #fxText { --text: #f6f8ff; --strong: #fff; --pale: #e4e8f4; --sub: #c8cede; color: #f6f8ff; }
@@ -775,7 +793,7 @@ select.field option, select.field optgroup { color: var(--strong); background: v
 [data-skin=deep] .spin::before { content: ""; position: absolute; inset: 5px; border: 1.5px solid currentColor; border-radius: 31px; opacity: .3; pointer-events: none; }
 [data-skin=neon] .spin:not(:disabled) { text-shadow: 0 0 14px currentColor; }
 [data-skin=neon] [data-mode=super] .spin:not(:disabled):not(.again) { text-shadow: none; }
-[data-skin=neon] :is(.badge.n, .fl-shield.on) { text-shadow: none; }
+[data-skin=neon] :is(.badge.n, .fl-shield) { text-shadow: none; }
 /* 重機ドックは角を落とした鋼板、漆と金箔は隅を切った箔。切り抜いた形に沿って、厚みの影を付ける */
 :is([data-skin=dock], [data-skin=urushi]) :is(.spin, .fast) { --face: var(--spin-bg); --lip: var(--spin-lip); isolation: isolate; border-radius: 0; background: none !important; box-shadow: none !important; filter: drop-shadow(0 6px 0 var(--lip)); }
 :is([data-skin=dock], [data-skin=urushi]) .spin { position: relative; }

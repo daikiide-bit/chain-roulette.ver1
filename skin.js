@@ -15,13 +15,13 @@
       'glass-hi': 'rgba(8, 13, 32, .65)', pip: 'rgba(130, 150, 210, .22)', 'glass-stats': 'rgba(6, 10, 26, .62)', 'key-bg': 'linear-gradient(180deg, #2a3353, #1c2440)',
       'key-shadow': '0 6px 0 #10162b, inset 0 0 0 2px rgba(255, 255, 255, .14)', 'off-shadow': '0 6px 0 #10162b, inset 0 0 0 2px rgba(255, 255, 255, .08)',
       hair: 'rgba(110, 130, 190, .25)', 'hair-lo': 'rgba(110, 130, 190, .22)', card: 'linear-gradient(180deg, #16224a, #090f24)', inset: 'rgba(6, 10, 26, .55)',
-      panel: '#0f1733', field: '#070c1d', edge: '#4a5c95', track: '#3a4670', 'panel-hi': '#18224a', 'glass-lo': 'rgba(8, 13, 32, .5)', 'edge-lo': '#51608d',
+      panel: '#0f1733', field: '#070c1d', edge: '#4a5c95', track: '#3a4670', 'panel-hi': '#18224a',
       'table-head': '#0d1530', 'panel-ask': '#141f46',
     },
     // 文字
     text: {
-      text: '#eef2ff', sub: '#a3b0d6', 'key-ink': '#b9c4e8', 'off-ink': '#8a93b3', pale: '#cfd8ea', strong: '#fff', 'pin-ink': '#7281b0', hint: '#8391bd',
-      'dim-ink': '#8d9bbd', 'pick-sub': '#bfe8d0', 'pair-ink': '#e8eefc',
+      mask: 'rgba(6, 9, 20, .62)', text: '#eef2ff', sub: '#a3b0d6', 'key-ink': '#b9c4e8', 'off-ink': '#8a93b3', pale: '#cfd8ea', strong: '#fff', 'pin-ink': '#7281b0', hint: '#8391bd',
+      'pick-sub': '#bfe8d0', 'pair-ink': '#e8eefc',
     },
     // 目立たせる文字
     lead: {
@@ -91,7 +91,7 @@
     },
     // 確変の SPIN
     kakufill: {
-      'spin-kaku': 'linear-gradient(180deg, #e2b0ff, #a13cf0 46%, #7518c9 54%, #b65cff)',
+      'spin-kaku': 'linear-gradient(180deg, #a85fe6, #7f22d4 36%, #5f0fac 54%, #9240e0)',
     },
     // 確変の色の上の文字
     onkaku: {
@@ -322,7 +322,7 @@
     const WANT = 4.6, solid = ['ink', 'panel', 'panel-hi', 'panel-ask', 'field', 'table-head'].map((n) => vars[n]).concat(stops(vars.card)), near = (n) => stops(vars[n]).slice(1);
     const under = [...solid, ...['bg-chain', 'bg-rate', 'bg-flip'].flatMap((n) => stops(vars[n])), ...near('bg-kaku'), ...near('bg-hot')];
     for (const n of ['text', 'sub', 'pale', 'strong', 'lead', 'item-ink', 'pair-ink', 'good', 'bad']) vars[n] = legible(vars[n], under, light && n === 'lead' ? 6.5 : WANT);
-    for (const n of ['hint', 'pin-ink', 'warn', 'reset-ink', 'lock-ink', 'dim-ink', 'go-ink']) vars[n] = legible(vars[n], solid, WANT);
+    for (const n of ['hint', 'pin-ink', 'warn', 'reset-ink', 'lock-ink', 'go-ink']) vars[n] = legible(vars[n], solid, WANT);
     const picks = ['pick', 'pick-off', 'pick-on'];
     for (const n of picks) vars[n] = recolor(vars[n], (x) => legible(lch(...x), [vars.text, vars.lead], WANT));
     vars['pick-sub'] = legible(vars['pick-sub'], picks.map((n) => vars[n]), WANT);

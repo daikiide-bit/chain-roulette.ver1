@@ -57,7 +57,7 @@
   </section>
 
   <section class="hud flip-only" aria-label="フリップの状態">
-    <div class="hud-top"><p id="flNext" class="mode"></p><p id="flShield" class="fl-shield"></p></div>
+    <div class="hud-top fl-only-top"><p id="flNext" class="mode"></p><button type="button" id="flShield" class="fl-shield" hidden></button></div>
     <div class="mult rate-now"><b id="flNow">?</b></div>
     <div id="flMode" class="fl-mode" hidden><span id="flModeName">払う人</span><div class="seg fl-pay-seg" role="group" aria-labelledby="flModeName"></div></div>
     <p class="rate-sub fl-sub"><span id="flSub"></span><button type="button" id="flRepick" hidden>選び直す</button></p>
@@ -74,6 +74,7 @@
       <svg class="bulbs" viewBox="-200 -200 400 400" aria-hidden="true"></svg><svg class="bulbs" viewBox="-200 -200 400 400" aria-hidden="true"></svg>
       <div class="wheel" id="wheel"></div>
       <div class="hub" aria-hidden="true"><i></i></div>
+      <div id="tip" class="tip" hidden><p><i></i><b></b><span></span></p><p></p><p></p></div>
       <svg class="pointer" id="pointer" viewBox="0 0 40 64" aria-hidden="true">
         <defs><linearGradient id="pg" x1="0" x2="1"><stop offset="0" stop-color="var(--ptr-a)"/><stop offset=".5" stop-color="var(--ptr-b)"/><stop offset="1" stop-color="var(--ptr-c)"/></linearGradient></defs>
         <path d="M20 62 L5 18 A16 16 0 1 1 35 18 Z" fill="url(#pg)" stroke="var(--ptr-line)" stroke-width="2" stroke-linejoin="round"/>
@@ -212,7 +213,8 @@
 <div id="helpModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="pTitle" hidden>
   <div class="sheet">
     <div class="sheet-head"><h2 id="pTitle">遊び方</h2><button type="button" class="close" data-close>閉じる</button></div>
-    <p>SPINを押し、針が止まったマスで決まります。続くほど倍率が上がります。</p>
+    <nav class="jump" aria-label="遊び方の項目へ移動"></nav>
+    <p data-jump="連チャン">SPINを押し、針が止まったマスで決まります。続くほど倍率が上がります。</p>
     <ul class="help">
       <li><b class="b-stop">STOP</b><span>基準ポイント × 倍率を獲得して終了</span></li>
       <li><b class="b-double ink">×2</b><span>倍率が2倍になり、もう一回</span></li>
@@ -221,7 +223,7 @@
       <li><b class="b-reverse">逆払い</b><span>基準ポイント × 倍率を失って終了</span></li>
       <li><b class="b-zero">×0</b><span>帳消し。それまでの獲得予定が0になって終了</span></li>
     </ul>
-    <h3>「確変?!」の演出</h3>
+    <h3 data-jump="確変?!">「確変?!」の演出</h3>
     <p>文字の色で期待度が変わります。青＜緑＜赤＜虹の順に、確変に入りやすくなります。</p>
     <ul id="helpShows" class="shows"></ul>
     <p id="helpPlain" class="note" hidden>今は「パネルのみ」の設定なので、いつも青のパネルになり、確変率は分岐の設定どおりです。</p>
@@ -229,7 +231,7 @@
     <p>連打突破は、1打目のあと針に鉄の蓋がかぶさり、最後の一撃で割れて結果が見えます。結果は1打目で決まり、連打の回数では変わりません。段階クルーンは、玉が落ちるときに▲の前へ来る区画の穴に落ちます。1つ目の皿の「通過」に落ちると、筒を通って2つ目の皿へ進みます。確定告知はタップなしで必ず確変です。</p>
     <p>項目の種類・倍率・出現率は、連チャン画面の「設定」で変えられます。</p>
     <p>連チャンが上限（今は<i id="helpLimit"></i>回）に達するとCOMPLETE。その倍率のポイントを獲得します。</p>
-    <h3>ルーレット前の報酬</h3>
+    <h3 data-jump="報酬">ルーレット前の報酬</h3>
     <p>回す前に報酬を持っている前提で、ルーレットの結果と合わせて計算します。報酬の額（ポイント）と扱いは「設定」で決めます。0ならルーレットだけの点数になります。基準ポイントを変えても、報酬の額は変わりません。</p>
     <p><b>守る</b>：×0や逆払いになっても、報酬は失いません。<br><b>賭ける</b>：×0で報酬も失い、逆払いでは報酬の分も支払います。</p>
     <table class="help-table">
@@ -242,14 +244,17 @@
       </tbody>
     </table>
     <p class="note">今の設定は、報酬<i id="helpReward"></i>です。「今の期待値」は、ここから狙わずに続けた場合の、報酬込みの平均です。</p>
+    <h3 data-jump="操作">マスの説明</h3>
+    <p>回す前に盤のマスをタップすると、出る確率、効果、止まったときに獲得予定がどう変わるかが出ます。もう一度タップすると消えます。3つのルーレットで使えます。</p>
     <h3>高速再生（▶&#xFE0E;▶&#xFE0E;）</h3>
     <p>SPINの右の<b>▶&#xFE0E;▶&#xFE0E;</b>を押すと、オンの間は自動で回り、回転と演出が短くなります。3つのルーレットで使え、回転中や演出中でもいつでも切り替えられます。速さが変わるだけで、結果と確率は変わりません。</p>
     <p>「確変?!」は、無作為な位置で自動で止まります。自分で止めたいときは、止まる前にオフにします。1ゲームが終わると結果画面で止まり、次のゲームは最初の1回だけSPINを押して始めます。レートは1回で終わるので、短くなるだけです。画面を開き直すとオフに戻ります。</p>
     <h3>デザイン</h3>
     <p>設定の一番上で、画面のデザインを選べます。3つのルーレットで共通で、ゲームの途中でも変えられます。「カスタム」では、背景・メイン・サブの3色を自分で選べます。変わるのは見た目と音色だけで、確率・時間・マスの色の意味は同じです。</p>
-    <h3>レート決定ルーレット</h3>
+    <p>最後の操作から3分間は、画面が自動で暗くなりません（対応している端末のみ）。</p>
+    <h3 data-jump="レート">レート決定ルーレット</h3>
     <p>連チャンルーレットとは別のルーレットです。画面上部の「レート」で切り替えます。連チャンはなく、1回で金額が決まります。金額は最低額刻みで並びます（最低額が100なら100、200、300…）。最大16種類で、それより多くなるときは最低額の倍数から選びます。最低額・最高額・平均値・分散度と、金額ごとの確率は、レート画面の「設定」で変えられます。金額の追加や削除もできます。</p>
-    <h3 id="helpFlip">フリップ</h3>
+    <h3 id="helpFlip" data-jump="フリップ">フリップ</h3>
     <p>実際のカードで行ったポーカーのフリップで、勝った人が回すルーレットです。結果の点数を、払う人に選ばれた人が払います。画面上部の「フリップ」で切り替えます。扱うのはポイントだけです。</p>
     <ol class="steps">
       <li>フリップで勝った人の名前をタップします。<b>引き分けのときは回さず、フリップをやり直します。</b></li>
@@ -263,7 +268,7 @@
       <li><b class="b-fplus">＋−×÷</b><span>獲得予定に足す・引く・掛ける・割る。割った端数は切り上げ。1倍より下にはならない</span></li>
       <li><b class="b-flose">没収</b><span>獲得予定がなくなり、0点で終了</span></li>
       <li><b class="b-reverse">逆払い</b><span>回した人が、払う人それぞれに獲得予定の点数を払って終了</span></li>
-      <li><b class="b-fshield">盾</b><span>没収か逆払いを1回だけ防ぐ。防ぐと盾は消え、獲得予定はそのまま。持っているときに出たら<i id="helpGuard"></i>になる</span></li>
+      <li><b class="b-fshield">盾</b><span>没収か逆払いを1回だけ防ぐ。防ぐと盾は消え、獲得予定はそのまま。持っている間は右上に「盾あり」と出て、防げるマスに盾の印が付く。その間に盾のマスが出たら<i id="helpGuard"></i>になる</span></li>
       <li><b class="b-fhot">激アツ</b><span>続けて激アツ盤を必ず1回回す。盾は持ち越す</span></li>
     </ul>
     <p>上限（今は<i id="helpFlipLimit"></i>倍）に達するとMAXになり、その点数で終わります。「自動再スピン」をオンにすると、スタート盤を回したあとは終わるまで自動で回ります。</p>
@@ -293,7 +298,8 @@
 <div id="settingsModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="sTitle" hidden>
   <div class="sheet">
     <div class="sheet-head"><h2 id="sTitle">設定</h2><button type="button" class="close" data-close>閉じる</button></div>
-    <section class="skins" aria-labelledby="skinHead">
+    <nav class="jump" aria-label="設定の項目へ移動"></nav>
+    <section class="skins" data-jump="デザイン" aria-labelledby="skinHead">
       <h3 id="skinHead">デザイン</h3>
       <div id="skinList" class="skin-list" role="group" aria-labelledby="skinHead"></div>
       <div id="skinCustom" class="skin-custom" hidden>
@@ -303,10 +309,10 @@
     </section>
     <p id="lockNote" class="lock chain-only" hidden>基準ポイント・ルーレット前の報酬・連チャン上限・確変・平均点数・分散度・項目は、ゲームが終わると変更できます。</p>
     <fieldset id="rateSettings" class="rate-only">
-      <div class="row"><label for="rMin">最低額</label><input id="rMin" type="number" inputmode="numeric" min="1" max="500000" step="1"></div>
+      <div class="row" data-jump="基本"><label for="rMin">最低額</label><input id="rMin" type="number" inputmode="numeric" min="1" max="500000" step="1"></div>
       <div class="row"><label for="rMax">最高額</label><input id="rMax" type="number" inputmode="numeric" min="2" max="1000000" step="1"></div>
       <div class="tune">
-        <div class="tune-head"><label for="rMean">平均値</label><input id="rMean" type="number" step="any"></div>
+        <div class="tune-head" data-jump="調整"><label for="rMean">平均値</label><input id="rMean" type="number" step="any"></div>
         <input id="rMeanRange" class="slider" type="range" min="0" max="1000" step="1" aria-label="平均値">
         <p class="ends"><span id="rMeanMin"></span><span id="rMeanMax"></span></p>
       </div>
@@ -321,7 +327,7 @@
           <div><dt>ばらつき（標準偏差）</dt><dd id="rSd"></dd></div>
           <div><dt>平均以上が出る</dt><dd id="rAbove"></dd></div>
         </dl>
-        <div class="bars-head"><h3>金額と確率</h3><span id="rateCount"></span></div>
+        <div class="bars-head" data-jump="項目"><h3>金額と確率</h3><span id="rateCount"></span></div>
         <p id="rateThin" class="note" hidden></p>
         <ul id="rateBars" class="rate-bars"></ul>
         <div class="rate-add"><input id="rateNew" class="field" type="text" inputmode="numeric" autocomplete="off" placeholder="追加する金額" aria-label="追加する金額"><button type="button" id="rateAdd" class="plain">追加</button></div>
@@ -333,18 +339,18 @@
     </fieldset>
     <p id="flLock" class="lock flip-only" hidden>設定は、ゲームが終わると変更できます。</p>
     <fieldset id="flipSettings" class="flip-only">
-      <div class="row"><label for="flBase">基準ポイント</label><input id="flBase" type="number" inputmode="numeric" min="1" max="1000000" step="1"></div>
+      <div class="row" data-jump="基本"><label for="flBase">基準ポイント</label><input id="flBase" type="number" inputmode="numeric" min="1" max="1000000" step="1"></div>
       <div class="row"><span id="flLimitLabel">上限<small>達するとMAXで終わる</small></span><div class="seg" id="flLimitSeg" role="group" aria-labelledby="flLimitLabel"></div></div>
       <div class="row"><span id="flPayLabel">払う人<small>総取りは、ほかの全員が払う</small></span><div class="seg fl-pay-seg" role="group" aria-labelledby="flPayLabel"></div></div>
       <div class="tune">
-        <div class="bars-head"><h3>参加者</h3><span id="flCount"></span></div>
+        <div class="bars-head" data-jump="参加者"><h3>参加者</h3><span id="flCount"></span></div>
         <ul id="flPeople" class="fl-people"></ul>
         <button type="button" id="flAdd" class="plain">参加者を追加</button>
         <p id="flMsg" class="rate-msg" role="status"></p>
         <p class="note">名前を押すと変えられます。収支が残っている人が抜けても、収支表には残ります。</p>
       </div>
       <div class="tune">
-        <div class="tune-head"><label for="flAvg">平均値<small>払う人1人が払う額の平均</small></label><input id="flAvg" type="number" step="any"></div>
+        <div class="tune-head" data-jump="調整"><label for="flAvg">平均値<small>払う人1人が払う額の平均</small></label><input id="flAvg" type="number" step="any"></div>
         <input id="flAvgRange" class="slider" type="range" min="0" max="1000" step="1" aria-label="平均値">
         <p class="ends"><span id="flAvgMin"></span><b id="flAvgTimes"></b><span id="flAvgMax"></span></p>
       </div>
@@ -368,7 +374,7 @@
           <div><dt>MAXになる</dt><dd id="flStMax"></dd></div>
           <div class="wide"><dt>1人の最大の支払い</dt><dd id="flStTop"></dd></div>
         </dl>
-        <div class="bars-head"><h3>勝負盤の項目と出現率</h3><span id="flKinds"></span></div>
+        <div class="bars-head" data-jump="項目"><h3>勝負盤の項目と出現率</h3><span id="flKinds"></span></div>
         <div class="odds"><p><b>勝負盤</b><span id="flRisk"></span></p><div id="flBar" class="bar"></div></div>
         <ul id="flItems" class="rate-bars chain-items"></ul>
         <div class="rate-add"><select id="flNew" class="field" aria-label="追加する項目"></select><button type="button" id="flAddItem" class="plain">追加</button></div>
@@ -378,14 +384,14 @@
       </div>
     </fieldset>
     <fieldset id="gameSettings" class="chain-only">
-      <div class="row"><label for="base">基準ポイント</label><input id="base" type="number" inputmode="numeric" min="1" max="1000000" step="1"></div>
+      <div class="row" data-jump="基本"><label for="base">基準ポイント</label><input id="base" type="number" inputmode="numeric" min="1" max="1000000" step="1"></div>
       <div class="row"><label for="reward">ルーレット前の報酬<small>ポイント（0〜1億）</small></label><input id="reward" type="number" inputmode="numeric" min="0" max="100000000" step="1"></div>
       <div class="row"><span id="holdLabel">報酬の扱い<small id="holdNote"></small></span><div class="seg" id="holdSeg" role="group" aria-labelledby="holdLabel"><button type="button" data-v="keep">守る</button><button type="button" data-v="bet">賭ける</button></div></div>
       <div class="row"><span id="limitLabel">連チャン上限</span><div class="seg" id="limitSeg" role="group" aria-labelledby="limitLabel"></div></div>
       <div class="row"><span id="kakuLabel">確変</span><div class="seg" id="kakuSeg" role="group" aria-labelledby="kakuLabel">
         <button type="button" data-v="1">あり</button><button type="button" data-v="0">なし</button></div></div>
       <div class="tune">
-        <div class="tune-head"><label for="avg">ルーレットの<wbr>平均点数<small>1ゲームあたり</small></label><input id="avg" type="number" step="any"></div>
+        <div class="tune-head" data-jump="調整"><label for="avg">ルーレットの<wbr>平均点数<small>1ゲームあたり</small></label><input id="avg" type="number" step="any"></div>
         <input id="avgRange" class="slider" type="range" min="0" max="1000" step="1" aria-label="ルーレットの平均点数">
         <p class="ends"><span id="avgMin"></span><span id="avgMax"></span></p>
       </div>
@@ -416,7 +422,7 @@
           <div><dt>確変に入る</dt><dd id="stKaku"></dd></div>
           <div><dt>COMPLETE</dt><dd id="stComp"></dd></div>
         </dl>
-        <div class="bars-head"><h3>項目と出現率</h3><span id="chainCount"></span></div>
+        <div class="bars-head" data-jump="項目"><h3>項目と出現率</h3><span id="chainCount"></span></div>
         <div class="seg wide" id="wheelSeg" role="group" aria-label="編集する盤面"></div>
         <div id="oddsBars"></div>
         <ul id="chainItems" class="rate-bars chain-items"></ul>
@@ -436,9 +442,9 @@
         <button type="button" id="tuneReset" class="plain">標準の配分に戻す</button>
       </div>
     </fieldset>
-    <div class="row chain-only"><span id="varyLabel">「確変?!」の演出</span><div class="seg" id="varySeg" role="group" aria-labelledby="varyLabel"><button type="button" data-v="1">期待度で変化</button><button type="button" data-v="0">パネルのみ</button></div></div>
+    <div class="row chain-only" data-jump="演出・音"><span id="varyLabel">「確変?!」の演出</span><div class="seg" id="varySeg" role="group" aria-labelledby="varyLabel"><button type="button" data-v="1">期待度で変化</button><button type="button" data-v="0">パネルのみ</button></div></div>
     <div class="row chain-only"><span id="timingLabel">タイミングの影響<small>狙ったときの有利さ</small></span><div class="seg" id="timingSeg" role="group" aria-labelledby="timingLabel"><button type="button" data-v="none">なし</button><button type="button" data-v="weak">弱</button><button type="button" data-v="strong">強</button></div></div>
-    <label class="row"><span>音</span><input type="checkbox" class="switch" data-set="sound"></label>
+    <label class="row" id="soundRow"><span>音</span><input type="checkbox" class="switch" data-set="sound"></label>
     <label class="row"><span>振動<small id="vibeNote" hidden>この端末は非対応</small></span><input type="checkbox" class="switch" data-set="vibrate"></label>
     <label class="row"><span>演出短縮<small>回転と演出を短くする</small></span><input type="checkbox" class="switch" data-set="short"></label>
     <label class="row" id="autoRow"><span>自動再スピン<small class="chain-only">連チャン中は自動で回す</small><small class="flip-only">スタート盤のあと、終わるまで自動で回す</small></span><input type="checkbox" class="switch" data-set="auto"></label>
