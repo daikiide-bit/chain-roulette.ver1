@@ -3,8 +3,8 @@
  * VERSION は配るファイルの中身から決まる。ファイルを変えたら書き換える（node --test が正しい値を教える）。
  * 変わったときは新しい一式をまとめて保存し、画面を離れたときに切り替える。古い版と混ざることはない。
  */
-const VERSION = '8da618917f6d';
-const FILES = ['./', 'index.html', 'style.css', 'skin.js', 'logic.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable.png', 'icons/apple-touch-icon.png'];
+const VERSION = 'a50602fd36f1';
+const FILES = ['./', 'index.html', 'style.css', 'skin.js', 'logic.js', 'ledger.js', 'book.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable.png', 'icons/apple-touch-icon.png'];
 const PREFIX = 'chain-roulette-', CACHE = PREFIX + VERSION;
 
 self.addEventListener('install', (e) => {

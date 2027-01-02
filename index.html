@@ -24,8 +24,8 @@
 
 <div id="app">
   <header class="topbar">
-    <div class="tabs" role="group" aria-label="ルーレットの種類">
-      <button type="button" id="tabChain">連チャン</button><button type="button" id="tabRate">レート</button><button type="button" id="tabFlip">フリップ</button>
+    <div class="tabs" role="group" aria-label="画面の切り替え">
+      <button type="button" id="tabChain">連チャン</button><button type="button" id="tabRate">レート</button><button type="button" id="tabFlip">フリップ</button><button type="button" id="tabBook">収支</button>
     </div>
     <span id="debugBadge" hidden>DEBUG</span>
     <button type="button" id="openMenu" class="tool" aria-expanded="false" aria-controls="tools">メニュー</button>
@@ -35,6 +35,15 @@
       <button type="button" id="openSettings" class="tool">設定</button>
     </div>
   </header>
+
+  <!-- 収支。中身は book.js が作る -->
+  <section id="book" class="book" aria-label="収支" hidden>
+    <div id="bookNav" class="seg bk-nav" role="group" aria-label="収支の画面"></div>
+    <div id="bookHead" class="bk-head" hidden></div>
+    <div class="bk-main"><div id="bookArea" class="bk-area"></div><div id="bookPad" class="bk-side"></div></div>
+    <p id="bookUndo" class="bk-snack" role="status" hidden></p>
+    <div id="bookBar" class="bk-bar" hidden></div>
+  </section>
 
   <section class="hud chain-only" aria-label="ゲームの状態">
     <div class="hud-top"><p id="modeLabel" class="mode">通常モード</p><p id="sure" class="sure" hidden>負けなし</p><div id="stock" class="stock" role="img" hidden></div><div class="total"><span>合計</span><b id="total">0</b></div></div>
@@ -60,7 +69,7 @@
   </section>
 
   <section class="hud flip-only" aria-label="フリップの状態">
-    <div class="hud-top fl-only-top"><p id="flNext" class="mode"></p><p id="flSure" class="sure" hidden>受け取り確定</p><button type="button" id="flShield" class="fl-shield" hidden></button></div>
+    <div class="hud-top fl-only-top"><button type="button" id="flSession" class="fl-session" aria-label="セッション中。収支を開く" hidden>セッション中</button><p id="flNext" class="mode"></p><p id="flSure" class="sure" hidden>受け取り確定</p><button type="button" id="flShield" class="fl-shield" hidden></button></div>
     <div class="mult rate-now"><b id="flNow">?</b></div>
     <div id="flMode" class="fl-mode" hidden><span id="flModeName">払う人</span><div class="seg fl-pay-seg" role="group" aria-labelledby="flModeName"></div></div>
     <p class="rate-sub fl-sub"><span id="flSub"></span></p>
@@ -175,8 +184,9 @@
       <p class="fl-pay"><span>1人あたりの支払い</span><b id="flPay"></b></p>
       <p id="flCalc" class="fl-calc"></p>
       <p id="flStage" class="res-stage" hidden></p>
+      <div id="flBooked" class="fl-booked" hidden><button type="button"></button><p></p></div>
     </div>
-    <div class="fl-table"><table><thead><tr><th scope="col"><span id="flTopNote" class="top-note" hidden>★最高</span><b>収支表</b></th><th scope="col">今回</th><th scope="col">合計</th></tr></thead><tbody id="flRows"></tbody></table></div>
+    <div class="fl-table"><table><thead><tr><th scope="col"><span id="flTopNote" class="top-note" hidden>★最高</span><b>収支表</b></th><th scope="col">今回</th><th scope="col" id="flSumName">合計</th></tr></thead><tbody id="flRows"></tbody></table></div>
     <div class="fl-foot">
       <button type="button" id="flipAgain" class="spin again">次のフリップへ</button>
       <div class="res-tools">
@@ -292,7 +302,7 @@
     <h3>設定の保存</h3>
     <p>「設定」の「保存」で、今の配分や点数に名前を付けて、ルーレットごとに3つまで残せます。呼び出す前に、平均値・分散度・上限などの違いを確認できます。参加者・収支・履歴・音・デザインは保存しません。ゲームの途中は呼び出せません。</p>
     <h3>デザイン</h3>
-    <p>設定の一番上で、画面のデザインを選べます。3つのルーレットで共通で、ゲームの途中でも変えられます。「カスタム」では、背景・メイン・サブの3色を自分で選べます。変わるのは見た目と音色だけで、確率・時間・マスの色の意味は同じです。</p>
+    <p>設定の一番上で、画面のデザインを選べます。3つのルーレットで共通で、ゲームの途中でも変えられます。「収支」の画面にも反映されます。「カスタム」では、背景・メイン・サブの3色を自分で選べます。変わるのは見た目と音色だけで、確率・時間・マスの色の意味は同じです。</p>
     <p>最後の操作から3分間は、画面が自動で暗くなりません（対応している端末のみ）。</p>
     <h3 data-jump="レート">レート決定ルーレット</h3>
     <p>連チャンルーレットとは別のルーレットです。画面上部の「レート」で切り替えます。連チャンはなく、1回で金額が決まります。金額は最低額刻みで並びます（最低額が100なら100、200、300…）。最大16種類で、それより多くなるときは最低額の倍数から選びます。最低額・最高額・平均値・分散度と、金額ごとの確率は、レート画面の「設定」で変えられます。金額の追加や削除もできます。</p>
@@ -343,6 +353,23 @@
     <p>平均値・平均連チャン数・分散度・勝負盤の項目と出現率は、フリップ画面の「設定」で変えられます。どれか1つを動かしても、ほかの数字は保たれます。スタート盤と、激アツステージの盤は変わりません。ゲームの途中で配分が変わることもありません。</p>
     <p><b>フリップの勝率が同じなら、平均や分散度をどう変えても、長い目で見た全員の収支は0になります。</b></p>
     <p class="note">当たる確率は、見えているマスの幅のとおりです。「確変?!」の分岐も、演出の盤面に見えている区画の大きさのとおりです。</p>
+    <h3 data-jump="収支">収支</h3>
+    <p>身内のゲームの点数を、セッションごとに記録します。画面上部の「収支」で開きます。扱うのは「点」だけで、代表の1人の端末で記録します。</p>
+    <ol class="steps">
+      <li>「名簿」に、一緒に遊ぶ人の名前を登録します。負け可能額も決めておけます（なしも可）。</li>
+      <li>「セッションを始める」で、参加者（2〜10人）、1回のバイイン額、フリップの精算方法を決めます。</li>
+      <li>チップを渡したら「＋バイイン」、途中で抜ける人は「アウト」を押します。人のカードを押すと、記録の修正と削除もできます。</li>
+      <li>「終了する」で、残りの人のアウトをまとめて入れます。バイインとアウトの差が0なら、「誰が誰に何点渡すか」が最も少ない回数で出ます。</li>
+    </ol>
+    <p><b>収支＝アウト合計−バイイン合計＋フリップの増減</b><br>フリップの増減を足すのは、「アプリで精算」のときだけです。</p>
+    <h3>フリップの精算方法</h3>
+    <p><b>アプリで精算</b>：チップは動かさず、フリップの増減を収支に足します。<br><b>チップで精算</b>：その場でチップを渡します。アウトの額に含まれるので、収支には足さず、内訳だけを出します。</p>
+    <p>チップを渡したのに「アプリで精算」を選ぶと、二重に計算されます。1ゲームずつ、あとから切り替えられます。</p>
+    <p>セッション中は、フリップの参加者がセッションの参加者に替わり、結果が自動で入ります。フリップの「取り消す」で、セッションの記録も一緒に消えます。セッションが終わると、フリップの参加者と収支は元に戻ります。</p>
+    <h3>負け可能額</h3>
+    <p>残り＝負け可能額−（バイイン合計−アウト合計−フリップの増減）です。残りが20%以下で「残りわずか」、0以下で「上限に到達」と出ます。超えるバイインも、確認のあとで追加できます。</p>
+    <h3>記録と書き出し</h3>
+    <p>終わったセッションは「記録」に、通算の順位とグラフは「通算」に出ます。<b>記録は端末の中だけに保存されます。ブラウザのデータを消すと失われます。</b>「記録」の「書き出し・読み込み」で、バックアップを残してください。</p>
   </div>
 </div>
 
@@ -402,10 +429,11 @@
       <div class="row stack"><span id="flLenLabel">激アツの続きやすさ</span><div class="seg" id="flLenSeg" role="group" aria-labelledby="flLenLabel"></div><p id="flRun" class="note"></p></div>
       <div class="tune">
         <div class="bars-head" data-jump="参加者"><h3>参加者</h3><span id="flCount"></span></div>
+        <div id="flInSession" hidden><p class="lock">セッション中の参加者は、「収支」で変えます。セッションが終わると、前の参加者と収支に戻ります。</p><button type="button" id="flToBook" class="plain">「収支」を開く</button></div>
         <ul id="flPeople" class="fl-people"></ul>
         <button type="button" id="flAdd" class="plain">参加者を追加</button>
         <p id="flMsg" class="rate-msg" role="status"></p>
-        <p class="note">名前を押すと変えられます。収支が残っている人が抜けても、収支表には残ります。</p>
+        <p id="flPeopleNote" class="note">名前を押すと変えられます。収支が残っている人が抜けても、収支表には残ります。</p>
       </div>
       <div class="tune">
         <div class="tune-head" data-jump="調整"><label for="flAvg">平均値<small>払う人1人が払う額の平均</small></label><input id="flAvg" type="number" step="any"></div>
@@ -512,6 +540,14 @@
   </div>
 </div>
 
+<!-- 収支のシート -->
+<div id="bookModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="bookTitle" hidden>
+  <div class="sheet">
+    <div class="sheet-head"><h2 id="bookTitle" tabindex="-1"></h2><button type="button" class="close" data-close>閉じる</button></div>
+    <div id="bookSheet" class="bk-sheet"></div>
+  </div>
+</div>
+
 <!-- アップデート履歴 -->
 <div id="newsModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="nTitle" hidden>
   <div class="sheet">
@@ -533,6 +569,8 @@
 <div id="debug" hidden></div>
 
 <script src="logic.js"></script>
+<script src="ledger.js"></script>
+<script src="book.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

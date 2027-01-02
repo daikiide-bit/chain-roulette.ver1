@@ -7,6 +7,15 @@
 
   /* アップデート履歴（新しい順）。更新したら、先頭に [日付, 見出し, 内容] を足す。見出しはホームに出るので12文字くらいまで */
   const UPDATES = [
+    ['2027/1/2', '「収支」タブ', [
+      '身内のゲームの点数を、セッションごとに記録する「収支」タブを追加。最大10人のバイイン、アウト、収支をまとめて残せる',
+      'セッション中は、フリップの結果が自動で入る。フリップで取り消すと、収支も一緒に戻る',
+      'フリップの精算は、「アプリで精算」と「チップで精算」から選べる。1ゲームずつ、あとからでも切り替えられる',
+      '人ごとに負け可能額を決められる。残りを、フリップで人を選ぶ画面にも表示',
+      '終わると、「誰が誰に何点渡すか」を最も少ない回数で表示。結果は文章でコピーできる',
+      '通算の順位と折れ線グラフ、全記録の書き出しと読み込み（JSON・CSV）',
+      '画面の幅がせまいときは、「遊び方」「履歴」「設定」を「メニュー」にまとめた',
+    ]],
     ['2027/1/2', '不具合の修正', [
       'スマホで、設定・履歴・遊び方などの右端（「閉じる」など）が切れることがあったのを修正',
       '倍率が大きくなると、画面の外へはみ出していたのを修正',
@@ -58,7 +67,7 @@
     ['2026/12/31', '平均点数と分散度の調整を追加', ['遊び方と記録の画面も追加']],
     ['2026/12/31', '公開', ['連チャンルーレットの最初の版']],
   ];
-  const L = window.RouletteLogic;
+  const L = window.RouletteLogic, K = window.RouletteLedger;
   const $ = (id) => document.getElementById(id);
   const Skin = window.RouletteSkin;
   let TINT = Skin.fx;      // 今のデザインの、演出の色
@@ -136,13 +145,13 @@
   function nudge(el) { motion(el, [0, -7, 6, -4, 2, 0].map((x) => ({ transform: `translateX(${x}px)` })), 320, 'ease-out'); }
   /** トースト：保存などの結果を短く知らせる */
   let toastTimer = 0;
-  function toast(t) {
-    const el = $('toast');
-    el.textContent = stored ? t : 'この端末に保存できませんでした。閉じると元に戻ります';
-    el.classList.toggle('bad', !stored);
+  function toast(t, bad) {
+    const el = $('toast'), ng = bad || !stored;
+    el.textContent = stored || bad ? t : 'この端末に保存できませんでした。閉じると元に戻ります';
+    el.classList.toggle('bad', ng);
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), stored ? 1600 : 3200);
+    toastTimer = setTimeout(() => el.classList.remove('show'), ng ? 3200 : 1600);
   }
   /** スライドタブ：選択中の色を、押した項目まで滑らせる */
   function slideTo(box) {
@@ -164,12 +173,14 @@
     try { return localStorage.getItem(STORE_KEY); } catch (e) { return lastRaw; }
   }
   function parse(raw) {
-    try { return L.sanitize(JSON.parse(raw)); } catch (e) { return L.newSave(); }
+    try { return K.tidy(L.sanitize(JSON.parse(raw))); } catch (e) { return L.newSave(); }
   }
   let save = parse(lastRaw = readDisk());
   let view = save.view;       // 'chain'・'rate'・'flip'。タブごとに持ち、別タブの切り替えには影響されない
+  let page = save.page;       // 'book' は、ルーレットの上に「収支」を重ねているとき。view は変えないので、戻ると続きから遊べる
   function persist() {
     save.view = view;
+    save.page = page;
     const raw = JSON.stringify(save);
     // 保存できない環境でもプレイは続ける。lastRaw を進めると、端末に残った古い記録を別タブの続きと取り違えて巻き戻る
     try { localStorage.setItem(STORE_KEY, raw); lastRaw = raw; stored = true; } catch (e) { stored = false; if (!warned) { warned = true; toast(''); } }
@@ -237,7 +248,7 @@
     if (phase !== 'idle') return;      // 回転中と演出中は、速さだけが変わる
     if (!on) { if (!save.settings.auto && !staged()) stopAuto(); return; }
     // 待っているときは、その場で回し始める。レートは1回で終わるので、速さだけを変える
-    if (view === 'rate' || modalOpen() || flipStep()) return;
+    if (view === 'rate' || covered() || flipStep()) return;
     readyAt = 0;
     startSpin();
   }
@@ -1117,7 +1128,7 @@
     return [ITEM_COLOR[itemClass(k)], cellOf(k).label, p, n, what, k === 'stop' ? `${now}で確定` : to((k === 'kakuhen' ? '確変なら ' : '') + now, signed(L.totalIf(ends ? g : next, full ? 'complete' : ends ? k : 'stop')), full ? '（COMPLETE）' : '')];
   }
   function tapWheel(e) {
-    if (phase !== 'idle' || autoTask || staged() || modalOpen() || performance.now() < readyAt || (view === 'flip' && flipStep())) return;
+    if (phase !== 'idle' || autoTask || staged() || covered() || performance.now() < readyAt || (view === 'flip' && flipStep())) return;
     const o = wheel.center(), x = e.clientX - o.x, y = e.clientY - o.y, d = Math.hypot(x, y) / o.r, turn = (Math.atan2(x, -y) * 180) / Math.PI;
     const i = $('tip').contains(e.target) || d < 0.2 || d > 0.88 ? -1 : L.pointerAt(wheel.rot - turn, wheel.weights).index, same = i === tipped;
     closeTip();
@@ -1145,7 +1156,8 @@
   }
   function renderChrome() {
     const g = save.game, s = save.settings, locked = L.inProgress(g), rate = view === 'rate', flip = view === 'flip';
-    for (const [id, v] of [['tabChain', 'chain'], ['tabRate', 'rate'], ['tabFlip', 'flip']]) { $(id).setAttribute('aria-pressed', view === v); $(id).disabled = phase !== 'idle'; }
+    for (const [id, v] of [['tabChain', 'chain'], ['tabRate', 'rate'], ['tabFlip', 'flip']]) { $(id).setAttribute('aria-pressed', view === v && !page); $(id).disabled = phase !== 'idle'; }
+    $('tabBook').setAttribute('aria-pressed', page === 'book'); $('tabBook').disabled = phase !== 'idle';
     slideTo($('tabChain').parentNode);
     renderPresets();
     $('rateSettings').disabled = !!save.rate.pending;
@@ -1315,6 +1327,11 @@
   const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);      // 名前は自由に入力できるので、文字として表示する
   const times = (v) => `${(Math.round(v * 100) / 100).toLocaleString('ja-JP')}倍`;
   /** 払う人の id と、次に選ぶもの。演出の途中では、見せてよいところまでの g を渡す */
+  /** セッションの人の今の数字を、フリップの番号で引けるようにする。セッションがないとき（入れ替える前も）は null */
+  const seats = () => { const s = save.session; if (!s || !s.seated) return null; const r = K.tally(s).rows; return new Map(s.players.map((x, i) => [x.fid, r[i]])); };
+  const LEFT = { low: '残りわずか', over: '上限に到達' }, leftText = (r) => (r.left === null ? '上限なし' : `${r.level ? LEFT[r.level] : '残り'} ${r.left < 0 ? '−' : ''}${fmt(r.left)}`);
+  /** 名前を並べる。多いときは人数だけにする */
+  const whoList = (names) => (names.length < 3 && names.join('').length < 11 ? names.join('・') : `${names.length}人`);
   const flipPay = (g) => L.flipPayers(g ? Object.assign({}, save.flip, { game: g }) : save.flip);
   const flipStep = () => (view === 'flip' && phase === 'idle' ? L.flipAsk(save.flip) : null);
   const flipName = (id) => { const g = save.flip.game, x = save.flip.people.find((y) => y.id === id) || (g.finished && g.finished.rows.map((r) => ({ id: r[0], name: r[1] })).find((y) => y.id === id)); return x ? x.name : ''; };
@@ -1395,6 +1412,11 @@
     cells.forEach(([name, v], i) => { const id = 'fl' + 'ABC'[i]; $(id + 'Name').textContent = name; $(id).classList.toggle('two', v.includes('\n')); setNum(id, v); });
     $('flLamps').hidden = !e;
     if (e) lamps(e.left);
+    $('flSession').hidden = !save.session;
+    // 回す前だけ：1ゲームで払う最大の額が、負け可能額の残りを超える人を知らせる。操作は止めない
+    const risky = before && step !== 'winner' ? K.risky(save) : [];
+    $('flSub').classList.toggle('risky', risky.length > 0);
+    if (risky.length) { $('flSub').textContent = `${whoList(risky.map((x) => x.name))}は、最大の支払いが残りを超えます`; fit($('flSub')); }
     renderPair(g);
     renderPick(step);
     wake();
@@ -1405,12 +1427,12 @@
     $('app').classList.toggle('picking', !!step);
     $('flPick').hidden = !step;
     if (!step) return;
-    const list = F.people.filter((x) => !x.out && !(pay && x.id === F.game.winner)), ids = flipPay(), key = step + innerWidth + JSON.stringify(list);
-    $('flPickName').textContent = pay ? '払う人をタップ（複数可）' : 'フリップで勝った人をタップ';
+    const list = F.people.filter((x) => !x.out && !(pay && x.id === F.game.winner)), ids = flipPay(), T = seats(), key = step + innerWidth + JSON.stringify(list) + (T ? [...T.values()].map(leftText) : '');
+    $('flPickName').textContent = pay ? '払う人をタップ（複数可）' : list.length < 2 ? '2人以上いると回せます（アウトした人は出ません）' : 'フリップで勝った人をタップ';
     $('flPick').classList.toggle('many', list.length > (pay ? 4 : 6));
     if (ul.dataset.key !== key) {
       ul.dataset.key = key;
-      ul.innerHTML = list.map((x) => `<button type="button" data-id="${x.id}"><b>${esc(x.name)}</b><small>${pay ? '<i class="ck" aria-hidden="true"></i>' : ''}${signed(x.sum)}</small></button>`).join('');
+      ul.innerHTML = list.map((x) => `<button type="button" data-id="${x.id}"><b>${esc(x.name)}</b><small>${pay ? '<i class="ck" aria-hidden="true"></i>' : ''}${T ? `<span class="lv-${T.get(x.id).level}">${leftText(T.get(x.id))}</span>` : signed(x.sum)}</small></button>`).join('');
       for (const b of ul.querySelectorAll('b, small')) fit(b);
     }
     $('flPayFoot').hidden = !pay;
@@ -1492,6 +1514,9 @@
   }
 
   function renderPeople() {
+    const s = save.session;      // セッション中の参加者は「収支」で決める
+    $('flInSession').hidden = !s;
+    $('flPeople').hidden = $('flAdd').hidden = $('flPeopleNote').hidden = !!s;
     const F = save.flip, on = F.people.filter((x) => !x.out), R = L.CONFIG.flip.people, ul = $('flPeople'), key = JSON.stringify(F.people);
     $('flCount').textContent = `${on.length}人（${R.min}〜${R.max}人）`;
     $('flAdd').disabled = on.length >= R.max;
@@ -1517,8 +1542,9 @@
     sizeTable($('flSums'));
     $('flSumAll').textContent = signed(F.people.reduce((a, x) => a + x.sum, 0));
     $('flUndo2').disabled = lock || !F.last;
-    $('flReset').disabled = lock;
-    $('flHistoryLock').hidden = !lock;
+    $('flReset').disabled = lock || !!save.session;
+    $('flHistoryLock').hidden = !lock && !save.session;
+    $('flHistoryLock').textContent = lock ? '取り消しとリセットは、ゲームが終わるとできます。' : 'セッション中の、フリップだけの収支です。リセットは、セッションが終わるとできます。';
     // 払う人の記録がない古い履歴は、人数だけを出す
     $('flipHistory').innerHTML = F.history.map((h) => `<li class="${h.result === 'stage' ? 'hotEnd' : h.result}"><span class="r cut">${FLIP_END[h.result]}　${esc(h.name)}</span><span class="d">${signed(h.delta)}</span><span class="m">${h.P}倍${h.pay ? `　1人あたり${fmt(h.pay)}` : ''}${h.payers ? (h.all ? '　総取り' : '') : `　${h.n}人`}</span>${h.stage ? `<span class="m st">${flipStageName(h.stage)} ${Number(h.stage.n)}連チャン　<i>${fmt(h.stage.from)}倍→${fmt(h.stage.to)}倍</i></span>` : ''}${h.payers ? `<span class="m pair"><i>回した人：${esc(h.name)}</i>　<i>払う人（${h.payers.length}人）：</i>${h.payers.map((x, i) => `<i>${esc(x)}${i < h.payers.length - 1 ? '・' : ''}</i>`).join('')}</span>` : ''}</li>`).join('')
       || '<li class="empty">まだ履歴がありません。1ゲーム終わるとここに残ります。</li>';
@@ -1526,14 +1552,17 @@
 
   function showFlipResult() {
     const F = save.flip, g = F.game, f = g.finished, who = (F.people.find((x) => x.id === g.winner) || {}).name || (f.rows.find((r) => r[0] === g.winner) || [0, ''])[1];
-    const n = f.rows.length - 1;
+    const n = f.rows.length - 1, S = save.session, booked = !!S && S.log.some((e) => e.g === g.id), T = booked ? seats() : null, sumOf = (x) => (T && T.has(x.id) ? T.get(x.id).net : x.sum);
     phase = 'result';
+    renderBooked(f, T);
     $('flipResult').dataset.r = f.result;
     $('flTitle').textContent = f.result === 'max' ? `MAX　上限${g.limit}倍に到達` : f.result === 'stop' ? 'STOP　獲得予定で確定' : f.result === 'stage' ? 'ステージ終了　獲得予定で確定' : f.result === 'take' ? '受け取り' : f.result === 'lose' ? '没収　0点で終了' : `逆払い　${n < 2 ? '相手' : g.all ? '全員' : `${n}人`}に支払い`;
     $('flWho').innerHTML = `回した人（${esc(who)}）の増減${f.run > 1 ? `<span class="badge n">${f.run}連勝</span>` : ''}`;
-    $('flRows').innerHTML = f.rows.map(([id, name, d]) => { const x = F.people.find((y) => y.id === id), t = x ? x.sum : 0; return `<tr${id === g.winner ? ' class="who"' : ''}><th scope="row"><span class="tag${id === g.winner ? '">回' : ' pay">払'}</span>${(f.tops || []).includes(id) ? '<span class="tag top" aria-label="最高獲得を更新">★<b>最高</b></span>' : ''}${esc(x ? x.name : name)}</th><td class="${upDown(d)}">${signed(d)}</td><td>${signed(t)}</td></tr>`; }).join('')
+    $('flRows').innerHTML = f.rows.map(([id, name, d]) => { const x = F.people.find((y) => y.id === id), t = x ? sumOf(x) : 0; return `<tr${id === g.winner ? ' class="who"' : ''}><th scope="row"><span class="tag${id === g.winner ? '">回' : ' pay">払'}</span>${(f.tops || []).includes(id) ? '<span class="tag top" aria-label="最高獲得を更新">★<b>最高</b></span>' : ''}${esc(x ? x.name : name)}</th><td class="${upDown(d)}">${signed(d)}</td><td>${signed(t)}</td></tr>`; }).join('')
       // 選ばれなかった人と、収支が残っている抜けた人は「—」
-      + F.people.filter((x) => (!x.out || x.sum !== 0) && !f.rows.some((r) => r[0] === x.id)).map((x) => `<tr class="${x.out ? 'gone' : 'off'}"><th scope="row"><span class="tag none">払</span>${esc(x.name)}</th><td>—</td><td>${signed(x.sum)}</td></tr>`).join('');
+      + F.people.filter((x) => (!x.out || sumOf(x) !== 0) && !f.rows.some((r) => r[0] === x.id)).map((x) => `<tr class="${x.out ? 'gone' : 'off'}"><th scope="row"><span class="tag none">払</span>${esc(x.name)}</th><td>—</td><td>${signed(sumOf(x))}</td></tr>`).join('');
+    $('flSumName').textContent = T ? '収支' : '合計';
+    $('flSumName').parentNode.querySelector('b').textContent = T ? 'セッション' : '収支表';
     $('flTopNote').hidden = !(f.tops || []).length;
     $('flUndo').disabled = !F.last || F.last.id !== g.id;
     $('flipResult').hidden = false;
@@ -1546,12 +1575,24 @@
     const e = f.stage;
     $('flStage').hidden = !e;
     if (e) { $('flStage').innerHTML = `<b>${flipStageName(e)}</b><span>${e.n}連チャン</span><span>${fmt(e.from * g.base)}→${fmt(e.to * g.base)}</span>`; fit($('flStage')); }
+    for (const el of $('flBooked').children) if (!el.hidden) fit(el);
     $('flRows').parentNode.parentNode.scrollTop = 0;
     $('live').textContent = `${FLIP_END[f.result]}。${who} ${signed(f.delta)}、1人あたりの支払い ${fmt(f.pay)}、払う人 ${n}人`;
     readyAt = performance.now() + 350;
     renderAll();
     updateInert();
     $('flipAgain').focus({ preventScroll: true });
+  }
+
+  /** セッションに反映したことと、この精算で負け可能額を超えた人を知らせる。T がないのは、反映していないとき */
+  function renderBooked(f, T) {
+    const box = $('flBooked'), [b, p] = box.children, app = T && save.session.log.at(-1).by === 'app';
+    box.hidden = !save.session;
+    if (!save.session) return;
+    b.textContent = T ? `セッションに反映しました${app ? '' : '（チップで精算）'} ›` : 'セッションの前に始めたので、反映していません ›';
+    const over = app ? f.rows.filter((r) => r[2] < 0 && T.get(r[0]).left !== null && T.get(r[0]).left < 0).map((r) => T.get(r[0]).name) : [];
+    p.hidden = !over.length;
+    p.textContent = `${whoList(over)}が、負け可能額を超えました`;
   }
 
   function showRateResult() {
@@ -3216,7 +3257,7 @@
   function stopAuto() { if (autoTask) { tasks.delete(autoTask); autoTask = null; } }
 
   function startSpin() {
-    if (phase !== 'idle' || modalOpen()) return;
+    if (phase !== 'idle' || covered()) return;
     stopAuto();
     keepAwake();
     if (view === 'flip') { spinFlip(); return; }
@@ -3262,9 +3303,9 @@
   }
   /** スタート盤・勝負盤・激アツ盤のどれでも同じ。抽選と保存を先に済ませてから回す */
   function spinFlip() {
-    if (phase !== 'idle' || modalOpen() || performance.now() < readyAt || !sameFlip()) return;
+    if (phase !== 'idle' || covered() || performance.now() < readyAt || !sameFlip()) return;
     stopAuto();
-    const next = L.beginFlip(save, takeForced(), takeOmen());
+    const next = K.beginFlip(save, takeForced(), takeOmen());
     if (next === save) return;
     save = next;
     persist();
@@ -3280,7 +3321,7 @@
   }
   async function settleFlip(spinId) {
     if (adoptDisk()) { const p = save.flip.game.pending; if (!p || p.id !== spinId) return enter(); }
-    const r = L.commitFlip(save, spinId);
+    const r = K.commitFlip(save, spinId);      // セッション中なら、その記録も同じ1回の保存に入る
     save = r.save;
     persist();
     if (!r.outcome) return enter();
@@ -3332,7 +3373,7 @@
     if (s.up) return go('flRise');
   }
   function pickWinner(id) {
-    if (view !== 'flip' || phase !== 'idle' || modalOpen() || !sameFlip()) return;
+    if (view !== 'flip' || phase !== 'idle' || covered() || !sameFlip()) return;
     save = L.pickFlip(save, id);
     persist();
     renderAll();
@@ -3349,16 +3390,16 @@
   }
   /** 払う人を選ぶ・外す。id は人の番号か 'all'（全員） */
   function pickPayer(id) {
-    if (flipStep() !== 'payers' || modalOpen() || performance.now() < readyAt || !sameFlip()) return;
+    if (flipStep() !== 'payers' || covered() || performance.now() < readyAt || !sameFlip()) return;
     save = L.payFlip(save, id);
     persist();
     renderFlip(save.flip.game);
     renderTurn();
   }
   function flipAgain() {
-    if (phase !== 'result' || performance.now() < readyAt || modalOpen()) return;
+    if (phase !== 'result' || performance.now() < readyAt || covered()) return;
     adoptDisk();
-    save = L.clearFlip(save);
+    save = K.clearFlip(save);
     persist();
     enter();
   }
@@ -3367,9 +3408,9 @@
     adoptIfIdle();
     const F = save.flip, t = F.last, h = t && F.history.find((x) => x.id === t.id);
     if (!t || L.flipOn(F.game)) return;
-    ask('直前の1ゲームを\n取り消しますか？', `${h ? `${h.name} の${FLIP_END[h.result]}（${signed(h.delta)}）を取り消し、` : ''}全員の収支をその前に戻します。元に戻せません。`, '取り消す', () => {
+    ask('直前の1ゲームを\n取り消しますか？', `${h ? `${h.name} の${FLIP_END[h.result]}（${signed(h.delta)}）を取り消し、` : ''}全員の収支をその前に戻します。${save.session && save.session.log.some((e) => e.g === t.id) ? 'セッションの記録も一緒に消えます。' : ''}元に戻せません。`, '取り消す', () => {
       adoptIfIdle();
-      const next = L.undoFlip(save, t.id);
+      const next = K.undoFlip(save, t.id);
       if (next === save) return;
       save = next;
       persist();
@@ -3509,7 +3550,7 @@
     if (!going() || phase !== 'idle' || !(view === 'chain' ? save.game.chain : view === 'flip' && save.flip.game.P)) return;
     let t = 0, mine = null, due = 0;
     autoTask = addTask((dt) => {
-      if (modalOpen()) { t = 0; mine = null; return; }      // 設定や履歴を見ている間は待つ
+      if (covered()) { t = 0; mine = null; return; }      // 設定や履歴を見ている間は待つ
       t += dt;
       const wait = calm ? 0.8 : Math.min(sec === undefined ? 9 : sec, fast ? FAST.wait : staged() ? STAGE.wait : 0.8);
       if (t < wait - 0.1) return;
@@ -3525,7 +3566,7 @@
 
   /** 更新で盤を標準に戻したことを、連チャンの画面で1回だけ知らせる。回転や演出の途中なら、終わってから */
   function showNotice() {
-    if (!save.notice || asked || modalOpen() || (phase !== 'idle' && phase !== 'result') || save.game.pending) return;
+    if (!save.notice || asked || covered() || (phase !== 'idle' && phase !== 'result') || save.game.pending) return;
     save = L.readNotice(save);
     persist();
     ask('確変の盤が変わりました', '確変と超確変が、復活ストックのあるボーナスステージになりました。編集していた確変と超確変の盤だけを、新しい標準に戻しました。通常の盤の編集は、そのまま残っています。', '', null, true);
@@ -3537,8 +3578,11 @@
     const g = save.game;
     phase = 'idle';
     document.body.dataset.view = view;
+    document.body.classList.toggle('on-book', page === 'book');
     $('result').hidden = $('rateResult').hidden = $('flipResult').hidden = true;
     updateInert();
+    if (page) { renderAll(); book.show(); return; }      // 途中の抽選は、ルーレットに戻ってから回す
+    book.hide();
     if (view === 'rate') {
       wheel.set(save.rate.rotation);
       renderAll();
@@ -3564,13 +3608,26 @@
     else if (staged()) armAuto(true);
   }
 
-  /** 3つの独立したルーレットを切り替える。ゲームの途中でも、戻れば続きから遊べる */
-  function setView(v) {
-    if ((phase !== 'idle' && phase !== 'result') || modalOpen() || view === v) return;
+  /** 「収支」を開く。ルーレットはそのまま残し、上に重ねる */
+  function openBook() {
+    if ((phase !== 'idle' && phase !== 'result') || modalOpen() || page) return;
     text.clear();
     adoptDisk();
+    page = 'book';
+    persist();
+    book.home();
+    enter();
+    motion($('book'), [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], 240);
+  }
+
+  /** 3つの独立したルーレットを切り替える。ゲームの途中でも、戻れば続きから遊べる */
+  function setView(v) {
+    if ((phase !== 'idle' && phase !== 'result') || modalOpen() || (view === v && !page)) return;
+    text.clear();
+    adoptDisk();
+    if (page) { page = null; if (view === v) { persist(); enter(); return; } }      // 収支から元の画面へ：結果が出ていれば、もう一度見せる
     // 見終えた結果は閉じ、戻ったときにすぐ回せるようにする（途中のゲームは変わらない）
-    save = view === 'rate' ? L.clearRate(save) : view === 'flip' ? L.clearFlip(save) : L.nextGame(save);
+    save = view === 'rate' ? L.clearRate(save) : view === 'flip' ? K.clearFlip(save) : L.nextGame(save);
     view = v;
     persist();
     enter();
@@ -3580,7 +3637,7 @@
     motion(document.querySelector(`.hud.${v}-only`), [{ opacity: 0, transform: 'translateY(-8px)' }, { opacity: 1, transform: 'none' }], 260);
   }
   function rateAgain() {
-    if (phase !== 'result' || performance.now() < readyAt || modalOpen()) return;
+    if (phase !== 'result' || performance.now() < readyAt || covered()) return;
     adoptDisk();
     save = L.clearRate(save);
     persist();
@@ -3588,7 +3645,7 @@
     if (phase === 'idle') $('spin').focus({ preventScroll: true });
   }
   function again() {
-    if (phase !== 'result' || performance.now() < readyAt || modalOpen()) return;
+    if (phase !== 'result' || performance.now() < readyAt || covered()) return;
     adoptDisk();
     save = L.nextGame(save);
     persist();
@@ -3599,46 +3656,61 @@
   /* ================================================================
    * 設定・履歴・入力
    * ================================================================ */
-  const modals = [$('helpModal'), $('historyModal'), $('settingsModal'), $('newsModal')];
-  let opener = null, asked = null, ignorePop = false;
+  const modals = [$('helpModal'), $('historyModal'), $('settingsModal'), $('newsModal'), $('bookModal')];
+  let opener = null, asked = null, backTimer = 0, moving = false;
   const sheetOpen = () => modals.some((m) => !m.hidden);
+  /** アプリとして開いているときは、端末の「戻る」で手前の画面から閉じる。重なっている画面の数だけ履歴を積み、続けて開け閉めしたときは最後に1回だけそろえる */
+  function syncBack() {
+    if (!APP) return;
+    clearTimeout(backTimer);
+    backTimer = setTimeout(() => {
+      if (moving) return;      // 戻り終わってから、もう一度そろえる
+      const now = (history.state && history.state.depth) || 0, want = (asked ? 1 : 0) + (sheetOpen() ? 1 : 0) + (book.deep() ? 1 : 0);
+      for (let i = now + 1; i <= want; i++) history.pushState({ depth: i }, '');
+      if (want < now) { moving = true; history.go(want - now); }
+    }, 0);
+  }
   function modalOpen() { return !!asked || sheetOpen(); }
+  /** ルーレットを操作できないとき：設定などを開いているか、「収支」を見ている */
+  function covered() { return page === 'book' || modalOpen(); }
   function updateInert() {
     const m = modalOpen();
     if (m) closeTip();
     $('app').inert = m || !$('result').hidden || !$('rateResult').hidden || !$('flipResult').hidden;
     $('result').inert = $('rateResult').inert = $('flipResult').inert = m;
     for (const x of modals) if (!x.hidden) x.inert = !!asked;
-    $('fast').hidden = m || $('app').inert;      // 結果と設定などの画面では隠す
+    $('fast').hidden = m || page === 'book' || $('app').inert;      // 結果と設定などの画面では隠す
     document.body.classList.toggle('asking', !!asked && !sheetOpen());
   }
   /** 取り消せない操作の前に確かめる。ok を押したときだけ fn を実行する */
-  /** opt.name：名前の入力欄を出し、その値で始める。opt.calm：消えるものがない確認（赤くしない） */
+  /** opt.name：名前の入力欄を出し、その値で始める。opt.calm：消えるものがない確認（赤くしない）。opt.pad：数字ボタンを入れる。opt.no：[ボタンの名前, 断ったときの処理] */
   function ask(title, body, ok, fn, tell, opt) {
     if (asked) return;
     const o = opt || {};
     $('confirm').classList.toggle('calm', !!o.calm);
+    $('confirm').classList.toggle('pad', !!o.pad);
+    $('cYes').disabled = false;
     $('cNameRow').hidden = o.name === undefined;
     $('cName').value = o.name || '';
     $('confirm').classList.toggle('tell', !!tell);      // tell：知らせるだけで、ボタンは「閉じる」だけ
     $('cYes').hidden = !!tell;
-    $('cNo').textContent = tell ? '閉じる' : 'やめる';
-    asked = { fn, back: document.activeElement };
+    $('cNo').textContent = tell ? '閉じる' : o.no ? o.no[0] : 'やめる';
+    asked = { fn, no: o.no && o.no[1], back: document.activeElement };
     $('cTitle').textContent = title; if (body instanceof Node) $('cBody').replaceChildren(body); else $('cBody').textContent = body; $('cYes').textContent = ok;
     $('confirm').hidden = false;
-    if (APP) history.pushState({ ask: 1 }, '');
+    syncBack();
     updateInert();
     $('cNo').focus({ preventScroll: true });
   }
   function answer(yes) {
-    if (!asked) return;
-    const { fn, back } = asked;
+    if (!asked || (yes && $('cYes').disabled)) return;
+    const { fn, no, back } = asked;
     asked = null;
     $('confirm').hidden = true;
-    if (APP && history.state && history.state.ask) { ignorePop = true; history.back(); }
+    syncBack();
     updateInert();
     if (back && back.isConnected) back.focus({ preventScroll: true });
-    if (yes) fn();
+    if (yes) fn(); else if (no) no();
   }
   function openModal(m) {
     opener = document.activeElement;
@@ -3649,7 +3721,7 @@
     m.firstElementChild.style.transform = '';
     m.firstElementChild.style.removeProperty('--y');
     m.hidden = false;
-    if (APP) history.pushState({ modal: 1 }, '');      // アプリとして開いているときは「戻る」で閉じられるようにする
+    syncBack();
     if (m === $('historyModal')) { renderRateHistory(); renderFlipHistory(); renderRecords(); renderHistory(); disarmReset(); }
     if (m === $('helpModal')) renderOmenHelp();
     if (m === $('helpModal')) { $('helpSplit').textContent = pct(save.game.split[0] / 1000); $('helpLimit').textContent = save.game.limit; $('helpReward').textContent = save.settings.bonus ? `${fmt(save.settings.bonus)}ポイント・「${save.settings.hold === 'bet' ? '賭ける' : '守る'}」` : '0（ルーレットだけ）'; renderShows(); renderFlipHelp(); }
@@ -3659,7 +3731,7 @@
     for (const el of fitted) if (m.contains(el)) fit(el);
     m.firstElementChild.scrollTop = 0;
     renderJump(m);
-    if (m === $('helpModal') && view !== 'chain') jumpTo(m, view === 'flip' ? 'フリップ' : 'レート', true);      // 今の画面の説明から見せる
+    if (m === $('helpModal') && (page || view !== 'chain')) jumpTo(m, page ? '収支' : view === 'flip' ? 'フリップ' : 'レート', true);      // 今の画面の説明から見せる
     updateInert();
     m.querySelector('.close').focus({ preventScroll: true });
   }
@@ -3793,7 +3865,7 @@
   }
   function closeModals() {
     if (!sheetOpen() || asked) return;
-    if (APP && history.state && history.state.modal) history.back();
+    syncBack();
     // 入力中の数字を確定させてから閉じる
     const el = document.activeElement;
     if (el && el.tagName === 'INPUT' && el.closest('.modal')) el.blur();
@@ -3977,6 +4049,7 @@
     few: () => `参加者は${L.CONFIG.flip.people.min}人以上必要です`,
     empty: () => '名前を入力してください',
     duplicate: () => '同じ名前の人がいます',
+    session: () => 'セッション中の参加者は、「収支」で変えます',
   };
   function changeFlip(patch, said) {
     adoptIfIdle();
@@ -4049,6 +4122,10 @@
   $('flTurnsAuto').addEventListener('click', () => { const s = save.flip.settings; changeFlip({ turns: s.turns === null ? L.flipStats(s).turns : null }); });
   $('flTuneReset').addEventListener('click', () => changeFlip({ avg: null, spread: 50, turns: null, items: null }, '標準の配分に戻しました'));
   $('tabFlip').addEventListener('click', () => setView('flip'));
+  $('tabBook').addEventListener('click', openBook);
+  $('flSession').addEventListener('click', openBook);
+  $('flBooked').firstElementChild.addEventListener('click', () => { if (performance.now() >= readyAt) openBook(); });
+  $('flToBook').addEventListener('click', () => { closeModals(); openBook(); });
   $('flPickList').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) (flipStep() === 'payers' ? pickPayer : pickWinner)(Number(b.dataset.id)); });
   $('flPayAll').addEventListener('click', () => pickPayer('all'));
   $('flPair').addEventListener('click', tellPair);
@@ -4092,12 +4169,12 @@
   });
   /** レートで決まった金額を、フリップの基準ポイントにする */
   $('rrFlip').addEventListener('click', () => {
-    if (phase !== 'result' || view !== 'rate' || performance.now() < readyAt || modalOpen()) return;
+    if (phase !== 'result' || view !== 'rate' || performance.now() < readyAt || covered()) return;
     adoptDisk();
     const R = save.rate.result;
     if (!R) return enter();
     if (L.flipOn(save.flip.game)) { nudge($('rrFlip')); toast('フリップの途中は、基準ポイントを変えられません'); return; }
-    save = L.changeFlip(L.clearFlip(save), { base: R.value });
+    save = L.changeFlip(K.clearFlip(save), { base: R.value });
     setView('flip');
     toast(`基準ポイントを ${fmt(save.flip.settings.base)} にしました`);
   });
@@ -4249,6 +4326,7 @@
   });
   window.addEventListener('storage', (e) => {
     if (e.key === STORE_KEY || e.key === null) adoptIfIdle();
+    if (e.key === book.KEY || e.key === null) book.refresh();
     if (e.key === Skin.KEY || e.key === null) { Skin.read(); useSkin(); }
   });
   $('skinList').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && b.dataset.id !== Skin.id) { Skin.set(b.dataset.id); useSkin(); } });
@@ -4266,7 +4344,7 @@
     const m = x.measureText('8'), dy = (m.actualBoundingBoxAscent - m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) / 200;
     if (Math.abs(dy) < 0.3) document.documentElement.style.setProperty('--num-dy', dy.toFixed(3));
   } catch (e) { /* 測れない端末ではそのまま */ }
-  window.addEventListener('resize', () => { FX.resize(); placeFast(); if (call.on) { call.place(); call.set(call.now); } if (stage) stage.again(); for (const el of fitted) if (el.clientWidth) fit(el);
+  window.addEventListener('resize', () => { book.resize(); FX.resize(); placeFast(); if (call.on) { call.place(); call.set(call.now); } if (stage) stage.again(); for (const el of fitted) if (el.clientWidth) fit(el);
     fitMult(); fit($('spinLabel')); fit($('resTitle'));
     fit($('rateNow').parentNode);
     if (view === 'flip') {
@@ -4285,7 +4363,10 @@
    * ================================================================ */
   if (APP) {
     history.replaceState(null, '');
-    window.addEventListener('popstate', () => { if (ignorePop) ignorePop = false; else if (asked) answer(false); else closeModals(); });
+    window.addEventListener('popstate', () => {
+      if (moving) moving = false; else if (asked) answer(false); else if (sheetOpen()) closeModals(); else book.back();
+      syncBack();
+    });
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});      // 端末の空き容量が減っても、記録を消されにくくする
   }
   if (document.documentElement.dataset.app && /^https?:$/.test(location.protocol) && window.top === window) {
@@ -4295,7 +4376,7 @@
     if (navigator.serviceWorker) {
       // 切り替わったら読み込み直す。開いたままのアプリに、古い画面が残らないようにする。ゲームは保存済みなので続きから始まる
       let owner = navigator.serviceWorker.controller, stale = false;
-      const renew = () => { if (stale && stored && !fast && !staged() && !modalOpen() && (phase === 'idle' || phase === 'result')) { stale = false; location.reload(); } };
+      const renew = () => { if (stale && stored && !fast && !staged() && !covered() && (phase === 'idle' || phase === 'result')) { stale = false; location.reload(); } };
       navigator.serviceWorker.addEventListener('controllerchange', () => { if (owner) stale = true; owner = navigator.serviceWorker.controller; if (document.hidden) renew(); });
       document.addEventListener('visibilitychange', renew);
       navigator.serviceWorker.register('sw.js').then((reg) => {
@@ -4527,6 +4608,13 @@
     });
   }
 
+  /* ---- 収支（book.js） ---- */
+  const book = window.RouletteBook({
+    get save() { return save; }, get stored() { return stored; }, key: STORE_KEY, $, fmt, signed, esc, fit, ask, toast, nudge, slideTo, motion, openModal, closeModals, syncBack,
+    fresh: adoptIfIdle,
+    put(next) { save = next; persist(); renderChrome(); },
+  });
+  save = book.tidy(save);
   persist();
   enter();
 })();

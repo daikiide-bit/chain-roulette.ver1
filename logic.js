@@ -1562,7 +1562,7 @@
   /** フリップに勝った人を選ぶ。最初の1回を回すまでは選び直せる。払う人は、前回のゲームの参加者のうち今もいる人を選んでおく */
   function pickFlip(save, id) {
     const F = save.flip, g = F.game;
-    if (flipOn(g) || g.finished || !(id === null || playing(F).some((x) => x.id === id))) return save;
+    if (flipOn(g) || g.finished || !(id === null || (playing(F).length > 1 && playing(F).some((x) => x.id === id)))) return save;
     const rest = id === null ? [] : flipOthers(F, id), before = (F.history[0] && F.history[0].ids) || [];
     return withFlip(save, { game: Object.assign({}, g, { winner: id, payers: rest.length === 1 ? rest : rest.filter((x) => before.includes(x)) }) });
   }
@@ -1645,9 +1645,9 @@
     return clearFlip(withFlip(save, { people, last: null, best: Number.isInteger(t.best) ? t.best : F.best, history: F.history.filter((h) => h.id !== t.id) }));
   }
 
-  /** 全員の収支を0に戻す。ゲームの途中はできない */
+  /** 全員の収支を0に戻す。ゲームの途中と、「収支」のセッション中はできない */
   function resetFlip(save) {
-    if (flipOn(save.flip.game)) return save;
+    if (flipOn(save.flip.game) || save.session) return save;
     return withFlip(save, { people: playing(save.flip).map((x) => Object.assign({}, x, { sum: 0 })), last: null });
   }
 
@@ -1706,6 +1706,7 @@
   function editFlip(save, op) {
     const F = save.flip, now = playing(F), fail = (error) => ({ save, error }), who = F.people.find((x) => x.id === op.id);
     if (flipOn(F.game)) return fail('locked');
+    if (save.session) return fail('session');      // セッション中の参加者は、「収支」で決める
     const done = (patch) => {
       const next = withFlip(save, patch), g = next.flip.game;
       if (g.winner === null || g.finished) return { save: next, error: null };
@@ -1734,7 +1735,8 @@
     return done({ people: set({ name }) });
   }
 
-  function sanitizeFlip(raw) {
+  /** few: セッション中は、アウトした人が抜けるので、1人以下でもよい */
+  function sanitizeFlip(raw, few) {
     const F = newFlip(), int = Number.isSafeInteger, r = raw && typeof raw === 'object' ? raw : {}, s = r.settings || {};
     if (typeof s.base === 'number' && clampBase(s.base) !== null) F.settings.base = clampBase(s.base);
     if (FC.limits.includes(s.limit)) F.settings.limit = s.limit;
@@ -1753,7 +1755,7 @@
     const list = Array.isArray(r.people) ? r.people : [], now = list.filter((x) => x && !x.out).length;
     const ok = list.every((x, i) => x && int(x.id) && x.id > 0 && typeof x.name === 'string' && x.name && cleanName(x.name) === x.name && int(x.sum) && typeof x.out === 'boolean'
       && list.findIndex((y) => y.id === x.id) === i && list.findIndex((y) => y.name === x.name) === i);
-    if (ok && now >= FC.people.min && now <= FC.people.max) {
+    if (ok && now >= (few ? 0 : FC.people.min) && now <= FC.people.max) {
       // 合計が0でない収支は壊れているので、全員0から始める
       const zero = sum(list.map((x) => x.sum)) === 0;
       F.people = list.map((x) => ({ id: x.id, name: x.name, sum: zero ? x.sum : 0, out: x.out, top: int(x.top) && x.top >= 0 ? x.top : -1 }));
@@ -1829,7 +1831,8 @@
 
   function newSave() {
     const settings = Object.assign({}, CONFIG.defaults);
-    return { v: 1, settings, history: [], records: newRecords(), game: newGame(settings), rate: newRate(), flip: newFlip(), presets: emptyPresets(), view: 'chain', notice: null };      // notice: 1回だけ出すお知らせ。'stage' は、編集した確変の盤を標準に戻したこと
+    return { v: 1, settings, history: [], records: newRecords(), game: newGame(settings), rate: newRate(), flip: newFlip(), presets: emptyPresets(), view: 'chain', session: null, page: null, notice: null };      // session: 「収支」で開いているセッション、page: 'book' は「収支」を見ている印（中身は ledger.js が扱う）
+         // notice: 1回だけ出すお知らせ。'stage' は、編集した確変の盤を標準に戻したこと
   }
 
   function clampBase(v) {
@@ -2056,7 +2059,9 @@
       if (Array.isArray(x) && x.length === 2 && x.every((n) => Number.isInteger(n) && n >= 0) && x[1] <= x[0]) s.records.shows[k] = [x[0], x[1]];
     }
     s.rate = sanitizeRate(raw.rate);
-    s.flip = sanitizeFlip(raw.flip);
+    s.session = raw.session && typeof raw.session === 'object' ? raw.session : null;
+    if (raw.page === 'book') s.page = 'book';
+    s.flip = sanitizeFlip(raw.flip, !!s.session);
     if (raw.view === 'rate' || raw.view === 'flip') s.view = raw.view;
     let g = oldGame(raw.game);
     const had = !!(g && g.table && g.table.kakuhen && Array.isArray(g.table.kakuhen.cells) && g.table.kakuhen.cells.includes('kakuhen'));

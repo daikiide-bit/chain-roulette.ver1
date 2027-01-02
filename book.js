@@ -1,0 +1,725 @@
+/*
+ * book.js — 「収支」タブの画面。計算と保存の形は ledger.js にあり、ここは見せ方と操作だけを持つ。
+ * app.js が host（保存データの受け渡し・確認の窓・シートなど）を渡して1回だけ呼ぶ。
+ */
+(function (root) {
+  'use strict';
+
+  root.RouletteBook = function (host) {
+    const K = root.RouletteLedger, L = root.RouletteLogic, C = K.CONFIG, { $, fmt, signed, esc, fit, ask, toast, slideTo, motion } = host;
+    const box = $('book'), nav = $('bookNav'), head = $('bookHead'), area = $('bookArea'), bar = $('bookBar'), modal = $('bookModal'), sheetBox = $('bookSheet');
+    const KEY = `${host.key}.book`, store = { getItem: (k) => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) };
+    const TABS = [['now', 'セッション'], ['list', '記録'], ['rank', '通算'], ['names', '名簿']];
+    const BY = { app: 'アプリで精算', chip: 'チップで精算' };
+    const END = { stop: 'STOP', max: 'MAX', stage: '激アツ', lose: '没収', reverse: '逆払い' };
+    const WARN = { low: '残りわずか', over: '上限に到達' };
+    const TWICE = 'チップを渡したのにアプリで精算を選ぶと、二重に計算されます。';
+    const KEEP = '記録は端末の中だけに保存されます。ブラウザのデータを消すと失われます。';
+    const ERR = { store: 'この端末に保存できませんでした。入力は残っています', broken: '保管した記録を読めないため、書き込みを止めています', full: '記録がいっぱいで、これ以上追加できません' };
+    const NAME_ERR = { empty: '名前を入れてください', duplicate: '同じ名前の人がいます', full: `名簿は${C.people.roster}人までです`, missing: 'その人は名簿にいません' };
+
+    /* ---- 保管（名簿と終わったセッション）。使うときに読み、ほかのタブが変えていたら読み直す ---- */
+    let book = null, raw, broken = false;
+    function load() {
+      let t = raw;
+      try { t = store.getItem(KEY); } catch (e) { if (book) return book; t = null; }
+      if (book && t === raw) return book;
+      const b = K.readBook(t);
+      broken = !b;
+      raw = t;
+      return book = b || K.newBook();
+    }
+    function write(fn) {
+      const r = K.writeBook(store, KEY, fn);
+      if (r.error) { broken = r.error === 'broken'; toast(ERR[r.error], true); return false; }
+      book = r.book; raw = r.raw;
+      return true;
+    }
+
+    const session = () => host.save.session;
+    const day = (d) => d.replace(/-0?/g, '/');
+    const clock = (t) => { const d = new Date(t); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
+    const tone = (n) => (n > 0 ? 'up' : n < 0 ? 'down' : '');
+    const left = (n) => (n < 0 ? '−' : '') + fmt(n);      // 残りの額。増減ではないので、＋は付けない
+    const money = (n, cls) => `<span class="${cls || ''} ${tone(n)}">${signed(n)}</span>`;
+    const btn = (act, label, cls, data) => `<button type="button" class="${cls || 'plain'}" data-do="${act}"${data || ''}>${label}</button>`;
+    const nameOf = () => K.nameIn(load());
+    const todayOf = () => K.dayOf(new Date());
+
+    let at = { p: 'now' }, form = null, undo = null, undoTimer = 0, picked = null, sheet = null, span = 'all', onlyFlip = false, lines = [], probe = null;
+
+    /* ================================================================
+     * 金額の入力。早押しは足し算、数字は打ち直し
+     * ================================================================ */
+    const QUICK = [1000, 3000, 5000, 10000];
+    /** o: { value, extra: [名前, 押したとき], change(値か null) } */
+    function makePad(o) {
+      const el = document.createElement('div');
+      let t = o.value === null || o.value === undefined ? '' : String(o.value), fresh = true;
+      const key = (k, label, cls, name) => `<button type="button" data-k="${k}"${cls ? ` class="${cls}"` : ''}${name ? ` aria-label="${name}"` : ''}>${label}</button>`;
+      el.className = 'bk-pad';
+      el.innerHTML = `<div class="bk-quick">${QUICK.map((n) => key(`+${n}`, `+${fmt(n)}`)).join('')}</div><div class="bk-keys">${
+        [1, 2, 3].map((n) => key(n, n)).join('')}${key('back', '⌫', 'fn', '1文字消す')}${[4, 5, 6].map((n) => key(n, n)).join('')}${key('clear', '消す', 'fn tall')}${[7, 8, 9].map((n) => key(n, n)).join('')}${
+        key(0, 0)}${key('00', '00')}${key('000', '000')}${o.extra ? key('extra', o.extra[0], 'fn') : key('', '', 'none')}</div>`;
+      const press = (k) => {
+        if (k === 'extra') return o.extra[1]();
+        let n = t;
+        if (k === 'clear') n = '';
+        else if (k === 'back') n = t.slice(0, -1);
+        else if (k[0] === '+') n = String(Number(t || 0) + Number(k.slice(1)));
+        else n = ((fresh ? '' : t) + k).replace(/^0+(?=\d)/, '');
+        if (Number(n) > C.max) { host.nudge(el); return; }
+        fresh = false;
+        t = n;
+        o.change(t === '' ? null : Number(t));
+      };
+      el.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && b.dataset.k) press(b.dataset.k); });
+      return { el, press, set(v) { t = v === null || v === undefined ? '' : String(v); fresh = true; } };
+    }
+    let typing = null;      // 開いている数字ボタン。キーボードの数字でも打てるようにする
+    document.addEventListener('keydown', (e) => {
+      if (!typing || !typing.el.isConnected || e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+      if (/^\d$/.test(e.key)) typing.press(e.key); else if (e.key === 'Backspace') { e.preventDefault(); typing.press('back'); }
+    });
+    /** 金額を1つ聞く。o: { title, ok, value, min, none: 「なし」も選べる, hint(値), fn(値) } */
+    function askAmount(o) {
+      const el = document.createElement('div');
+      let v = o.value === undefined ? null : o.value, none = false;
+      el.className = 'bk-ask';
+      el.innerHTML = '<div class="bk-show"><p class="bk-num"><b></b></p><p class="bk-hint" aria-live="polite"></p></div>';
+      const show = () => {
+        const b = el.querySelector('b'), ok = none || K.amount(v, o.min || 0) !== null;
+        b.textContent = none ? 'なし' : v === null ? '0' : fmt(v);
+        b.classList.toggle('off', v === null && !none);
+        fit(b.parentNode);
+        el.querySelector('.bk-hint').textContent = (ok && o.hint && o.hint(none ? null : v)) || '';
+        $('cYes').disabled = !ok;
+      };
+      const pad = makePad({ value: v, extra: o.none && ['なし', () => { none = true; v = null; pad.set(null); show(); }], change(x) { v = x; none = false; show(); } });
+      el.append(pad.el);
+      typing = pad;
+      ask(o.title, el, o.ok, () => o.fn(none ? null : v), false, { calm: true, pad: true });
+      show();
+    }
+    /** 名前を1つ聞く。使えない名前なら、理由を見せて聞き直す */
+    function askName(title, value, ok, fn, note) {
+      ask(title, note || `${C.people.name}文字まで`, ok, () => { const v = $('cName').value, bad = fn(v); if (bad) askName(title, v, ok, fn, bad); }, false, { calm: true, name: value });
+    }
+
+    /* ================================================================
+     * 開いているセッションの操作。いつも最新の保存データに対して行う
+     * ================================================================ */
+    function act(fn, ...a) {
+      host.fresh();
+      const was = host.save, next = K.change(was, fn, ...a);
+      if (next === was || next.session === was.session) return false;
+      host.put(next);
+      return true;
+    }
+    function snack(name, text, n) {
+      undo = { name, text, n };
+      clearTimeout(undoTimer);
+      undoTimer = setTimeout(() => { undo = null; drawUndo(); }, 8000);
+    }
+    function drawUndo() {
+      const el = $('bookUndo'), was = el.hidden;
+      el.hidden = !undo || !session() || at.p !== 'now';
+      if (el.hidden) return;
+      el.innerHTML = `<span><b>${esc(undo.name)}</b><b>${undo.text}</b></span>${btn('undo', '元に戻す', 'bk-undo')}`;
+      if (was) motion(el, [{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], 200);
+    }
+    /** バイイン。上限を超えるときは、確かめてから入れる */
+    function buyIn(pid, v) {
+      host.fresh();
+      const s = session(), x = s && s.players.find((y) => y.id === pid);
+      if (!x) return render();
+      const go = () => {
+        if (!act(K.addIn, pid, v, Date.now())) { toast(ERR.full, true); return; }
+        snack(x.name, `＋バイイン ${fmt(v)}`, session().log.at(-1).n);
+        refresh();
+      };
+      const over = K.overBy(s, pid, v), r = K.rowOf(s, pid);
+      if (over) ask(`上限を${fmt(over)}点超えます`, `${x.name} の残りは${left(r.left)}点です。${fmt(v)}点のバイインを、そのまま追加できます。記録に「上限超過」の印が付きます。`, '追加する', go); else go();
+    }
+    const busyTell = (x) => `${x ? `${x.name} は、` : ''}フリップのゲーム中です。終わってからできます`;
+    function cashOut(pid) {
+      host.fresh();
+      const s = session(), x = s && s.players.find((y) => y.id === pid);
+      if (!x) return render();
+      if (K.playingNow(host.save, pid)) return toast(busyTell(x), true);
+      askAmount({
+        title: `${x.name} のアウト`, ok: 'アウトする', hint: (v) => { const r = K.rowOf(session() || s, pid); return `収支 ${signed(r.net + v)}`; },
+        fn(v) {
+          if (K.playingNow(host.save, pid)) return toast(busyTell(x), true);
+          if (!act(K.addOut, pid, v, Date.now())) return toast(ERR.full, true);
+          snack(x.name, `アウト ${fmt(v)}`, session().log.at(-1).n);
+          refresh();
+        },
+      });
+    }
+
+    /* ---- 1人の記録（セッション中と、保管した記録の両方で使う） ---- */
+    const recordOf = (id) => load().list.find((r) => r.id === id);
+    /** id が null なら開いているセッション、そうでなければ保管した記録 */
+    const look = (id) => { if (id === null) return session(); const r = recordOf(id); return r ? K.unpack(r) : null; };
+    /** 記録を変える。保管した記録は、確かめてから変える */
+    function amend(id, title, fn, said) {
+      if (id === null) { if (act(fn)) { toast(said); } refresh(); return; }
+      const now = look(id);
+      if (!now || fn(now) === now) return;
+      ask('確定した記録を変えますか？', `${title}。収支と通算も変わります。`, '変える', () => {
+        if (write((b) => { const r = b.list.find((x) => x.id === id), s = r && K.unpack(r), n = s && fn(s); return !s || n === s ? b : K.putRecord(b, K.pack(n, r.t1)); })) toast(said);
+        refresh();
+      });
+    }
+
+    function personSheet(id, pid) {
+      const s = look(id), r = s && K.rowOf(s, pid);
+      if (!r) return null;
+      const live = id === null, name = live ? r.name : nameOf()(pid, r.name), key = live ? '' : ` data-id="${id}"`, who = ` data-p="${pid}"${key}`, names = (x) => { const y = s.players.find((z) => z.id === x); return live ? y.name : nameOf()(x, y.name); };
+      const list = s.log.filter((e) => (e.k === 'flip' ? e.w === pid || e.o.includes(pid) : e.p === pid)).map((e) => {
+        const t = `<time>${clock(e.t)}</time>`, n = ` data-n="${e.n}"${who}`;
+        if (e.k === 'limit') return `<li class="lim">${t}<span>負け可能額 ${e.from === null ? 'なし' : fmt(e.from)}→${e.to === null ? 'なし' : fmt(e.to)}</span></li>`;
+        if (e.k === 'flip') {
+          const d = K.flipRows(e).find((x) => x[0] === pid)[1], mate = e.w === pid ? '回した' : `${esc(names(e.w))} に払った`;
+          return `<li class="flip">${t}<span>フリップ<small>${e.w !== pid && d > 0 ? `${esc(names(e.w))} から受け取った` : mate}・${END[e.r]}</small></span><b>${money(d)}</b><div class="seg bk-by" role="group" aria-label="精算方法">${['app', 'chip'].map((k) => `<button type="button" data-do="by" data-v="${k}"${n} aria-pressed="${e.by === k}">${BY[k]}</button>`).join('')}</div></li>`;
+        }
+        return `<li>${t}<span>${e.k === 'in' ? 'バイイン' : 'アウト'}</span><b>${fmt(e.v)}</b>${btn('edit', '直す', 'bk-mini', n)}${btn('del', '×', 'bk-mini x', `${n} aria-label="この記録を消す"`)}${e.over ? `<em class="bk-over">上限超過 ${fmt(e.over)}</em>` : ''}</li>`;
+      });
+      return {
+        title: name,
+        html: `<dl class="bk-four">${four(r)}</dl>${limitLine(r)}
+          <div class="bk-two">${btn(live ? 'buyOther' : 'addIn', live ? '別の額でバイイン' : 'バイインを足す', 'plain', who)}${btn(live ? 'out' : 'addOut', live ? 'アウト' : 'アウトを足す', 'plain', who)}</div>
+          ${btn('limit', `負け可能額を変える（今は${r.limit === null ? 'なし' : fmt(r.limit)}）`, 'plain', who)}
+          <h3>記録</h3><ol class="bk-log">${list.join('') || '<li class="empty">まだ記録がありません。</li>'}</ol>${list.some((x) => x.startsWith('<li class="flip')) ? `<p class="note">精算方法は、そのゲームの全員に反映します。${TWICE}</p>` : ''}
+          ${live && !K.inUse(s, pid) && s.players.length > C.people.min ? btn('drop', 'セッションから外す', 'reset', who) : ''}`,
+      };
+    }
+    /** バイイン・アウト・フリップ・収支の4つ */
+    const four = (r) => [['バイイン', fmt(r.in)], ['アウト', fmt(r.out)], ['フリップ', signed(r.flip), tone(r.flip)], ['収支', signed(r.net), tone(r.net)]].map(([n, v, c]) => `<div><dt>${n}</dt><dd class="${c || ''}" data-fit>${v}</dd></div>`).join('');
+    const limitLine = (r) => `${r.chip ? `<p class="note">チップで精算したフリップ ${signed(r.chip)}（アウトに含まれるので、収支には足していません）</p>` : ''}${r.left === null ? '' : `<p class="bk-rest ${r.level || ''}">負け可能額の残り <b>${left(r.left)}</b>／${fmt(r.limit)}${r.level ? `<em>${WARN[r.level]}</em>` : ''}</p>`}`;
+
+    /* ================================================================
+     * 画面
+     * ================================================================ */
+    const PAGES = {
+      now() { return session() ? pageLive() : pageHome(); },
+      start: pageStart, finish: pageFinish, list: pageList, one: pageOne, rank: pageRank, names: pageNames,
+    };
+    function render(keep) {
+      load();
+      const s = session();
+      if (at.p === 'finish' && !s) at = { p: 'now' };
+      if (at.p === 'start' && s) at = { p: 'now' };
+      if (at.p === 'one' && !recordOf(at.id)) at = { p: 'list' };
+      const top = keep ? area.scrollTop : 0, v = PAGES[at.p](), sub = !TABS.some((x) => x[0] === at.p);
+      nav.hidden = sub;
+      head.hidden = !sub;
+      box.dataset.p = at.p === 'now' && s ? 'live' : at.p;
+      for (const b of nav.children) b.setAttribute('aria-pressed', b.dataset.p === at.p);
+      head.innerHTML = sub ? `${btn('back', '‹ 戻る', 'bk-back')}<h2>${v.title}</h2>` : '';
+      typing = null;
+      area.innerHTML = `${host.stored ? '' : '<p class="bk-alert">この端末に保存できていません。記録はこの画面の中だけに残っています。閉じる前に、画面を控えてください。</p>'}${broken ? `<div class="bk-alert">保管した記録を読めません。上書きしないように、書き込みを止めています。<div class="bk-two">${btn('copyRaw', '中身をコピー')}${btn('renew', '新しく始める')}</div></div>` : ''}${v.html}`;
+      if (v.pad) area.parentNode.dataset.pad = '1'; else delete area.parentNode.dataset.pad;
+      $('bookPad').replaceChildren(...(v.pad ? [v.pad] : []));
+      bar.innerHTML = v.bar || '';
+      bar.hidden = !v.bar;
+      if (v.after) v.after();
+      fitAll(box);
+      area.scrollTop = top;
+      drawUndo();
+      host.syncBack();
+    }
+    /** はみ出す数字と名前だけを縮める。先にまとめて測り、あとでまとめて変える */
+    function fitAll(el) {
+      for (const x of el.querySelectorAll('.seg')) slideTo(x);
+      let wide = [...el.querySelectorAll('[data-fit]')].filter((x) => x.scrollWidth > x.clientWidth);
+      // 端末によっては文字の幅が大きさどおりに縮まないので、入るまで何回か見直す。名前は読める大きさまでにして、それでも入らなければ「…」にする
+      for (let i = 0; i < 4 && wide.length; i++) {
+        const size = wide.map((x) => [x, parseFloat(getComputedStyle(x).fontSize) * (x.clientWidth / x.scrollWidth) * 0.98]);
+        for (const [x, v] of size) if (v) x.style.fontSize = `${Math.max(x.tagName === 'DD' ? 1 : 10, Math.floor(v * 10) / 10)}px`;
+        wide = wide.filter((x) => x.scrollWidth > x.clientWidth && parseFloat(x.style.fontSize) > 10);
+      }
+    }
+    function refresh() { render(true); if (sheet && !modal.hidden) drawSheet(true); }
+    function go(p, more) { at = Object.assign({ p }, more); render(); motion(area, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], 200); }
+
+    const askExport = () => (K.needExport(load()) ? `<div class="bk-tip">書き出していないセッションが${book.list.length - book.saved}回分あります。バックアップを残しておくと安心です。${btn('data', '書き出す', 'plain')}</div>` : '');
+    function pageHome() {
+      const last = load().list.at(-1);
+      return {
+        html: `<div class="bk-mid"><p class="bk-lead">身内のゲームの点数を、<br>セッションごとに記録します。</p><p class="note">バイインとアウトを入れると、収支と「誰が誰に何点渡すか」が出ます。フリップの結果は、自動で入ります。</p></div>
+          ${askExport()}${last ? `<h3>前回のセッション</h3><ul class="bk-list">${row(last)}</ul>` : ''}<p class="note">${KEEP}</p>`,
+        bar: btn('start', 'セッションを始める', 'spin'),
+      };
+    }
+
+    /* ---- 途中 ---- */
+    function pageLive() {
+      const s = session(), t = K.tally(s), on = L.flipOn(host.save.flip.game);
+      const card = (r) => {
+        const d = ` data-p="${r.id}"`;
+        return `<li class="bk-card ${r.level || ''}${r.gone ? ' gone' : ''}">
+          <button type="button" class="bk-top" data-do="who"${d}><b data-fit>${esc(r.name)}</b>${r.gone ? '<i>抜けた</i>' : ''}<span>${r.left === null ? '<small>上限なし</small>' : `<small>${r.level ? `<em>${WARN[r.level]}</em>` : '負け可能額の'}残り</small><b>${left(r.left)}</b>`}</span></button>
+          <dl class="bk-four">${four(r)}</dl>
+          <div class="bk-acts">${btn('buy', `＋バイイン <b>${fmt(s.buy)}</b>`, 'bk-buy', `${d} data-fit`)}${btn('buyOther', '別の額', 'plain', d)}${r.gone ? btn('who', '記録', 'plain', d) : btn('out', 'アウト', 'plain', d)}</div></li>`;
+      };
+      const diff = t.diff;
+      return {
+        html: `<button type="button" class="bk-sum" data-do="session"><span><b data-fit>${esc(s.name) || 'セッション中'}</b><small>${day(s.date)}・${clock(s.start)}開始・${s.players.length}人・${BY[s.by]}</small></span><i>設定 ›</i></button>
+          <dl class="bk-all"><div><dt>バイイン合計</dt><dd data-fit>${fmt(t.in)}</dd></div><div><dt>アウト合計</dt><dd data-fit>${fmt(t.out)}</dd></div><div><dt>差</dt><dd data-fit>${fmt(diff)}</dd></div></dl>
+          ${on ? `<p class="bk-tip slim">フリップのゲーム中です。${K.counts(host.save) ? '結果が決まると、ここに反映します' : 'セッションの前に始めたゲームなので、反映しません'}</p>` : ''}
+          <ul class="bk-cards">${t.rows.map(card).join('')}</ul>`,
+        bar: `${btn('join', '途中参加', 'plain', s.players.length >= C.people.max ? ' disabled' : '')}${btn('finish', '終了する', 'plain bk-go')}`,
+      };
+    }
+
+    /* ---- 開始 ---- */
+    function newForm() {
+      const b = load(), last = b.list.at(-1), here = b.roster.filter((x) => !x.off), was = last ? last.p.map((x) => x[0]) : [], pick = was.filter((id) => here.some((x) => x.id === id)).slice(0, C.people.max);
+      form = { date: todayOf(), name: '', buy: last ? last.b : C.buy, by: last ? last.s : 'app', first: true, pick, limits: {}, order: pick.concat(here.map((x) => x.id).filter((id) => !pick.includes(id))) };
+    }
+    const limitFor = (id) => (id in form.limits ? form.limits[id] : (load().roster.find((x) => x.id === id) || { limit: null }).limit);
+    const limitText = (v) => (v === null ? '上限なし' : `上限 ${fmt(v)}`);
+    const segBy = (v) => `<div class="seg wide" role="group" aria-label="フリップの精算方法">${['app', 'chip'].map((k) => `<button type="button" data-do="${form && at.p === 'start' ? 'formBy' : 'setBy'}" data-v="${k}" aria-pressed="${v === k}">${BY[k]}</button>`).join('')}</div><p class="note">${v === 'app' ? 'チップは動かさず、フリップの増減を収支に足します。' : 'その場でチップを渡します。アウトの額に含まれるので、収支には足しません。'}<br><b class="bk-red">${TWICE}</b></p>`;
+    function pageStart() {
+      const b = load(), n = form.pick.length, P = C.people, list = form.order.map((id) => b.roster.find((x) => x.id === id)).filter((x) => x && !x.off);
+      form.pick = form.pick.filter((id) => list.some((x) => x.id === id));
+      return {
+        title: 'セッションを始める',
+        html: `<div class="bk-two in"><label>日付<input id="bkDate" class="field" type="date" value="${form.date}"></label><label>名前（任意）<input id="bkName" class="field" type="text" maxlength="${C.title * 2}" autocomplete="off" enterkeyhint="done" value="${esc(form.name)}"></label></div>
+          <div class="row"><span>1回のバイイン額</span>${btn('formBuy', fmt(form.buy), 'plain bk-val')}</div>
+          <label class="row"><span>全員に最初のバイインを入れる</span><input type="checkbox" class="switch" id="bkFirst"${form.first ? ' checked' : ''}></label>
+          <h3>フリップの精算方法</h3>${segBy(form.by)}
+          <h3>参加者（${n}人・${P.min}〜${P.max}人）</h3>
+          <ul class="bk-pick">${list.map((x) => { const on = form.pick.includes(x.id); return `<li><button type="button" data-do="pick" data-p="${x.id}" aria-pressed="${on}"><i class="ck" aria-hidden="true"></i><b data-fit>${esc(x.name)}</b></button>${on ? btn('formLimit', limitText(limitFor(x.id)), 'plain bk-val', ` data-fit data-p="${x.id}" aria-label="${esc(x.name)} の負け可能額 ${limitText(limitFor(x.id))}"`) : ''}</li>`; }).join('')}</ul>
+          ${btn('formNew', '＋ 新しい人')}`,
+        bar: btn('begin', `始める${n ? `（${n}人）` : ''}`, 'spin', n < P.min || n > P.max ? ' disabled' : ''),
+      };
+    }
+
+    /* ---- 終了：まだアウトを入れていない人の額を、まとめて入れる ---- */
+    function pageFinish() {
+      const s = session(), t = K.tally(s), rest = t.rows.filter((r) => !r.gone), d = s.draft;
+      if (!rest.some((r) => r.id === picked)) { const x = rest.find((r) => !(r.id in d)) || rest[0]; picked = x ? x.id : null; }
+      const sum = rest.reduce((a, r) => a + (d[r.id] || 0), t.out), left = rest.filter((r) => !(r.id in d)).length;
+      const pad = picked && makePad({
+        value: d[picked], extra: ['次の人', () => { const i = rest.findIndex((r) => r.id === picked), ring = rest.slice(i + 1).concat(rest.slice(0, i)), x = ring.find((r) => !(r.id in session().draft)) || ring[0]; if (x) { picked = x.id; refresh(); } }],
+        change(v) { act(K.setDraft, picked, v); paintFinish(); },
+      });
+      return {
+        title: diffText(t.in, sum),
+        html: `<p class="note">${rest.length ? 'まだアウトを入れていない人の額を入れます。0点なら0を押します。' : '全員アウト済みです。このまま確定できます。'}</p><ul class="bk-fin">${t.rows.map((r) => (r.gone ? `<li><span data-fit>${esc(r.name)}</span><small>アウト済み</small><b>${fmt(r.out)}</b></li>`
+          : `<li><button type="button" data-do="fin" data-p="${r.id}" aria-pressed="${r.id === picked}"><span data-fit>${esc(r.name)}</span><small>${r.out ? `前のアウト ${fmt(r.out)}` : ''}</small><b class="${r.id in d ? '' : 'off'}">${r.id in d ? fmt(d[r.id]) : '未入力'}</b></button></li>`)).join('')}</ul>`,
+        pad: pad && pad.el,
+        bar: btn('end', left ? `あと${left}人` : '確定する', 'spin', left ? ' disabled' : ''),
+        after() { typing = pad || null; const x = area.querySelector('[aria-pressed=true]'); if (x) requestAnimationFrame(() => x.isConnected && x.scrollIntoView({ block: 'nearest' })); },
+      };
+    }
+    const diffText = (a, z) => `<span class="bk-diff ${a === z ? 'good' : 'bad'}"><b>差 ${fmt(a - z)}点${a === z ? '' : `<small>アウトが${a > z ? '足りない' : '多い'}</small>`}</b><small>バイイン ${fmt(a)} − アウト ${fmt(z)}</small></span>`;
+    /** 数字を打つたびに、全部は作り直さない */
+    function paintFinish() {
+      const s = session();
+      if (!s) return render();
+      const t = K.tally(s), rest = t.rows.filter((r) => !r.gone), d = s.draft, sum = rest.reduce((a, r) => a + (d[r.id] || 0), t.out), left = rest.filter((r) => !(r.id in d)).length, b = area.querySelector('[aria-pressed=true] b');
+      if (b) { b.textContent = picked in d ? fmt(d[picked]) : '未入力'; b.classList.toggle('off', !(picked in d)); }
+      const end = bar.querySelector('[data-do=end]');
+      head.querySelector('h2').innerHTML = diffText(t.in, sum);
+      end.disabled = left > 0;
+      end.textContent = left ? `あと${left}人` : '確定する';
+    }
+    function endSession() {
+      host.fresh();
+      const s = session();
+      if (!s) return render();
+      const t = K.tally(s), rest = t.rows.filter((r) => !r.gone), diff = t.in - rest.reduce((a, r) => a + (s.draft[r.id] || 0), t.out);
+      const done = () => {
+        host.fresh();
+        if (!session()) return render();
+        const r = K.finish(host.save, store, KEY, session().draft, Date.now());
+        if (r.error === 'locked') return toast(busyTell(), true);
+        if (r.error) { toast(ERR[r.error] || 'まだ入れていない人がいます', true); return render(); }
+        book = r.book; raw = r.raw;
+        undo = null;
+        host.put(r.save);
+        go('one', { id: r.id, fresh: true });
+      };
+      if (L.flipOn(host.save.flip.game)) return toast(busyTell(), true);
+      if (diff) ask(`差が${fmt(diff)}点あります`, `バイイン合計より、アウト合計が${fmt(diff)}点${diff > 0 ? '少ない' : '多い'}状態です。入れた額を確かめてください。このまま確定すると、記録に「差 ${fmt(diff)}点」と残り、精算表は出ません。`, 'ずれたまま確定', done); else done();
+    }
+
+    /* ---- 終わったセッション ---- */
+    function row(r) {
+      const t = K.review(r), top = t.rows[0], name = nameOf();
+      return `<li><button type="button" data-do="one" data-id="${r.id}"><span><b>${day(r.d)}<small>${t.rows.length}人</small></b>${r.n ? `<small>${esc(r.n)}</small>` : ''}${t.diff ? `<em>差 ${fmt(t.diff)}点</em>` : ''}</span><span class="win"><small>${top.net > 0 ? `勝ち ${esc(name(top.id, top.name))}` : '勝った人なし'}</small>${money(top.net, 'n')}</span></button></li>`;
+    }
+    function pageList() {
+      const list = load().list;
+      return {
+        html: `${askExport()}${list.length ? `<ul class="bk-list">${list.slice().reverse().map(row).join('')}</ul>` : '<p class="note bk-none">まだ記録がありません。セッションを終えると、ここに残ります。</p>'}<p class="note">${KEEP}</p>`,
+        bar: btn('data', '書き出し・読み込み', 'plain'),
+      };
+    }
+    function pageOne() {
+      const r = recordOf(at.id), t = K.review(r), name = nameOf(), who = (id) => esc(name(id, (t.rows.find((x) => x.id === id) || {}).name));
+      const pays = t.diff ? null : K.settle(t.rows.map((x) => ({ id: x.id, v: x.net })));
+      return {
+        title: `${day(r.d)}${r.n ? `　${esc(r.n)}` : ''}`,
+        html: `<ol class="bk-res">${t.rows.map((x, i) => `<li><button type="button" data-do="who" data-p="${x.id}" data-id="${r.id}"><i>${i + 1}</i><b data-fit>${who(x.id)}</b>${money(x.net, 'n')}<small>${[`バイイン ${fmt(x.in)}`, `アウト ${fmt(x.out)}`, ...(x.chip && !x.flip ? [] : [`フリップ ${signed(x.flip)}`]), ...(x.chip ? [`フリップ（チップ精算）${signed(x.chip)}`] : [])].map((y) => `<span>${y}</span>`).join('')}</small></button></li>`).join('')}</ol>
+          <p class="note">人を押すと、記録を直せます。</p>
+          ${pays ? `<h3>精算表${pays.length ? `（${pays.length}回）` : ''}</h3><ul class="bk-pay">${pays.map((x) => `<li><span data-fit>${who(x.from)}</span><i aria-label="から">→</i><span data-fit>${who(x.to)}</span><b>${fmt(x.v)}</b></li>`).join('') || '<li class="empty">渡す点数はありません。</li>'}</ul>`
+            : `<div class="bk-alert"><b>差 ${fmt(t.diff)}点</b><br>バイイン合計${fmt(t.in)}、アウト合計${fmt(t.out)}です。アウトが${fmt(t.diff)}点${t.diff > 0 ? '足りない' : '多い'}ので、精算表を出せません。人を押して額を直すと、精算表が出ます。</div>`}
+          <div class="bk-two">${btn('oneHead', '日付と名前を直す')}${btn('oneDel', 'この記録を消す', 'reset')}</div>${at.fresh && K.needExport(book) ? askExport() : ''}`,
+        bar: btn('copyOne', '結果をコピー', 'spin'),
+      };
+    }
+
+    /* ---- 名簿 ---- */
+    function pageNames() {
+      const b = load(), on = b.roster.filter((x) => !x.off), off = b.roster.filter((x) => x.off);
+      const li = (x) => `<li><button type="button" data-do="person" data-p="${x.id}"><b data-fit>${esc(x.name)}</b><small>${x.limit === null ? '負け可能額 なし' : `負け可能額 ${fmt(x.limit)}`}</small><i>›</i></button></li>`;
+      return {
+        html: `${on.length ? `<ul class="bk-names">${on.map(li).join('')}</ul>` : '<p class="note bk-none">まだ誰もいません。一緒に遊ぶ人を登録してください。</p>'}${off.length ? `<h3>非表示の人</h3><ul class="bk-names off">${off.map(li).join('')}</ul>` : ''}<p class="note">負け可能額は、セッションを始めるときに入る標準の値です。</p>`,
+        bar: btn('newName', '＋ 新しい人', 'spin'),
+      };
+    }
+
+    /* ---- 通算 ---- */
+    function pageRank() {
+      const list = K.during(load(), span, todayOf()), rank = K.ranking(list, onlyFlip), name = nameOf(), ids = rank.map((x) => x.id);
+      lines = [0, 1, 2].map((i) => (ids.includes(lines[i]) ? lines[i] : null));
+      if (!lines.some(Boolean)) lines = [0, 1, 2].map((i) => ids[i] || null);
+      const seg = (act2, v, all, label) => `<div class="seg" role="group" aria-label="${label}">${all.map(([k, n]) => `<button type="button" data-do="${act2}" data-v="${k}" aria-pressed="${v === k}">${n}</button>`).join('')}</div>`;
+      return {
+        html: `<div class="bk-filter">${seg('span', span, [['all', 'すべて'], ['year', '今年'], ['month', '今月']], '期間')}${seg('kind', onlyFlip ? 'flip' : 'net', [['net', '収支'], ['flip', 'フリップだけ']], '数えるもの')}</div>
+          ${rank.length ? `<div id="bkChart" class="bk-chart"></div><h3>順位（${list.length}回のセッション）</h3><ol class="bk-rank">${rank.map((x, i) => { const k = lines.indexOf(x.id); return `<li><button type="button" data-do="line" data-p="${x.id}" aria-pressed="${k >= 0}"${k >= 0 ? ` data-c="${k}"` : ''}><i>${i + 1}</i><b data-fit>${esc(name(x.id, x.name))}</b>${money(x.sum, 'n')}<small>${[`${x.n}回${onlyFlip ? `・${x.games}ゲーム` : ''}`, `プラス ${Math.round(x.rate * 100)}%`, `平均 ${signed(Math.round(x.avg))}`, `最高 ${signed(x.max)}`, `最低 ${signed(x.min)}`].map((y) => `<span>${y}</span>`).join('')}</small></button></li>`; }).join('')}</ol><p class="note">人を押すと、グラフに出す人を選べます（${C.compare}人まで）。${onlyFlip ? 'フリップの増減を、精算方法に関係なく数えます。' : ''}終わっていないセッションは入りません。</p>` : `<p class="note bk-none">この期間の記録は、まだありません。</p>`}`,
+        after() { if (rank.length) drawChart(list, name); },
+      };
+    }
+    /** 通算収支の折れ線。凡例がそのまま、触れた回の数字になる。線は色と、点の形でも見分けられる */
+    function drawChart(list, name) {
+      const el = $('bkChart'), on = lines.map((id, k) => ({ id, k })).filter((x) => x.id), data = K.lines(list, on.map((x) => x.id), onlyFlip).map((x, i) => Object.assign(x, { k: on[i].k, v: [0].concat(x.pts.map((p) => p.v)) }));
+      const W = Math.max(240, el.clientWidth), H = 176, n = list.length, all = data.flatMap((x) => x.v), lo = Math.min(0, ...all), hi = Math.max(0, ...all), step = nice((hi - lo || 1) / 3);
+      const a = Math.floor(lo / step) * step, b = Math.max(Math.ceil(hi / step) * step, a + step), ticks = [];
+      for (let y = a; y <= b + step / 2; y += step) ticks.push(y);
+      const left = Math.max(...ticks.map((v) => signed(v).length)) * 6.6 + 8, R = 12, T = 10, B = 20;
+      const X = (i) => left + ((W - left - R) * i) / n, Y = (v) => T + ((H - T - B) * (b - v)) / (b - a);
+      const mark = (k, x, y) => (k === 0 ? `<circle cx="${x}" cy="${y}" r="4.5"/>` : k === 1 ? `<rect x="${x - 4.2}" y="${y - 4.2}" width="8.4" height="8.4"/>` : `<path d="M${x} ${y - 5.4}L${x + 5.2} ${y + 4}H${x - 5.2}Z"/>`);
+      const key = (k) => `<svg viewBox="0 0 26 12" aria-hidden="true" data-c="${k}"><path class="ln" d="M0 6H26"/><g class="mk">${mark(k, 13, 6)}</g></svg>`;
+      el.innerHTML = `<p class="bk-when"></p><ul class="bk-key">${data.map((x) => `<li>${key(x.k)}<span data-fit></span><b></b></li>`).join('')}</ul>
+        <svg class="bk-plot" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" tabindex="0" role="img" aria-label="通算収支の折れ線グラフ。数字は下の順位にあります">
+        ${ticks.map((v) => `<line class="${v === 0 ? 'zero' : 'grid'}" x1="${left}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${left - 6}" y="${Y(v) + 4}" text-anchor="end">${signed(v) || 0}</text>`).join('')}
+        <text x="${left}" y="${H - 4}">${day(list[0].d)}</text>${n > 1 ? `<text x="${W - R}" y="${H - 4}" text-anchor="end">${day(list.at(-1).d)}</text>` : ''}
+        <line class="cross" y1="${T}" y2="${H - B}" hidden/>
+        ${data.map((x) => `<g data-c="${x.k}"><path class="ln" d="${x.v.map((v, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(v).toFixed(1)}`).join('')}"/><g class="mk"></g></g>`).join('')}</svg>`;
+      const svg = el.querySelector('.bk-plot'), cross = svg.querySelector('.cross');
+      el.querySelectorAll('.bk-key span').forEach((x, i) => { x.textContent = name(data[i].id, ''); });
+      const put = (i) => {      // i 回目までの通算。null なら最後
+        const j = i === null ? n : i, r = list[j - 1];
+        probe = i;
+        el.querySelector('.bk-when').textContent = i === null ? `通算${onlyFlip ? 'のフリップ' : 'の収支'}（全${n}回）` : `${day(r.d)}${r.n ? `　${r.n}` : ''}（${j}回目まで）`;
+        el.querySelectorAll('.bk-key b').forEach((x, k) => { x.textContent = signed(data[k].v[j]); x.className = tone(data[k].v[j]); });
+        cross.toggleAttribute('hidden', i === null);
+        cross.setAttribute('x1', X(j)); cross.setAttribute('x2', X(j));
+        svg.querySelectorAll('g > .mk').forEach((x, k) => { x.innerHTML = mark(data[k].k, X(j), Y(data[k].v[j])); });
+      };
+      const near = (e) => { const q = svg.getBoundingClientRect(); return Math.min(n, Math.max(1, Math.round((((e.clientX - q.left) * W) / q.width - left) / ((W - left - R) / n)))); };
+      svg.addEventListener('pointermove', (e) => put(near(e)));
+      svg.addEventListener('pointerdown', (e) => put(near(e)));
+      svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') put(null); });
+      svg.addEventListener('blur', () => put(null));
+      svg.addEventListener('keydown', (e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); put(Math.min(n, Math.max(1, (probe === null ? n + (d < 0 ? 1 : 0) : probe) + d))); } });
+      put(null);
+    }
+    function nice(v) { const p = Math.pow(10, Math.floor(Math.log10(v))), m = v / p; return Math.max(1, (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p); }
+
+    /* ================================================================
+     * シート（下から出る画面）
+     * ================================================================ */
+    const SHEETS = {
+      who: (o) => personSheet(o.id, o.p),
+      session() {
+        const s = session();
+        return s && {
+          title: 'セッションの設定',
+          html: `<div class="bk-two in"><label>日付<input id="bkDate" class="field" type="date" value="${s.date}"></label><label>名前（任意）<input id="bkName" class="field" type="text" maxlength="${C.title * 2}" autocomplete="off" enterkeyhint="done" value="${esc(s.name)}"></label></div>
+            <div class="row"><span>1回のバイイン額</span>${btn('setBuy', fmt(s.buy), 'plain bk-val')}</div><h3>フリップの精算方法<small>（次のフリップから）</small></h3>${segBy(s.by)}<p class="note">記録したフリップの精算方法は、人のカードを押すと1ゲームずつ変えられます。</p>`,
+        };
+      },
+      head(o) {
+        const r = recordOf(o.id);
+        return r && { title: '日付と名前', html: `<div class="bk-two in"><label>日付<input id="bkDate" class="field" type="date" value="${r.d}"></label><label>名前（任意）<input id="bkName" class="field" type="text" maxlength="${C.title * 2}" autocomplete="off" enterkeyhint="done" value="${esc(r.n)}"></label></div>${btn('saveHead', '変える', 'plain bk-go')}` };
+      },
+      join() {
+        const s = session(), b = load();
+        if (!s) return null;
+        const list = b.roster.filter((x) => !x.off && !s.players.some((y) => y.id === x.id)), full = s.players.length >= C.people.max;
+        return { title: '途中参加', html: `<p class="note">${full ? `${C.people.max}人そろっています。` : `あと${C.people.max - s.players.length}人まで。負け可能額は、名簿の値が入ります。フリップは、次のゲームから選べます。`}</p>${full ? '' : `<ul class="bk-names">${list.map((x) => `<li><button type="button" data-do="joinOne" data-p="${x.id}"><b data-fit>${esc(x.name)}</b><small>${x.limit === null ? '上限なし' : `上限 ${fmt(x.limit)}`}</small><i>＋</i></button></li>`).join('')}</ul>${btn('joinNew', '＋ 新しい人')}`}` };
+      },
+      person(o) {
+        const b = load(), x = b.roster.find((y) => y.id === o.p);
+        if (!x) return null;
+        const used = K.inList(b, x.id) || !!(session() && session().players.some((y) => y.id === x.id)), d = ` data-p="${x.id}"`;
+        return {
+          title: x.name,
+          html: `${btn('rename', '名前を変える', 'plain', d)}${btn('baseLimit', `標準の負け可能額（今は${x.limit === null ? 'なし' : fmt(x.limit)}）`, 'plain', d)}
+            ${x.off ? btn('show', '名簿に戻す', 'plain', d) : btn('hide', used ? '非表示にする' : '名簿から消す', 'reset', d)}<p class="note">${used ? '記録のある人は消せません。非表示にすると、参加者を選ぶ画面に出なくなります。過去の記録と通算には残ります。' : 'まだ記録がないので、消せます。'}</p>`,
+        };
+      },
+      data() {
+        const b = load();
+        return {
+          title: '書き出し・読み込み',
+          html: `<p class="note">セッション${b.list.length}回、名簿${b.roster.length}人分です。${KEEP}</p>
+            <h3>バックアップ（JSON）</h3><div class="bk-two"${canSave() ? '' : ' data-one'}>${canSave() ? btn('saveJson', 'ファイルに保存', 'plain') : ''}${btn('copyJson', '文字をコピー', 'plain')}</div>
+            <h3>表計算用（CSV）</h3><div class="bk-two"${canSave() ? '' : ' data-one'}>${canSave() ? btn('saveCsv', 'ファイルに保存', 'plain') : ''}${btn('copyCsv', '文字をコピー', 'plain')}</div>
+            <h3>読み込み（JSON）</h3><label class="plain bk-file">ファイルを選ぶ<input type="file" id="bkFile" accept=".json,application/json,text/plain"></label>
+            <textarea id="bkPaste" class="field bk-paste" rows="3" placeholder="または、コピーした文字をここに貼り付け" aria-label="書き出した文字を貼り付け"></textarea>${btn('paste', '貼り付けた文字を読み込む')}<p id="bkMsg" class="bk-red note" aria-live="polite"></p><p class="note">今の記録に足します。同じセッションは重複しません。開いているセッションは、書き出しに入りません。</p>`,
+        };
+      },
+    };
+    function drawSheet(keep) {
+      const v = SHEETS[sheet.k](sheet), box2 = modal.firstElementChild;
+      if (!v) { if (!modal.hidden) host.closeModals(); return false; }
+      const top = keep ? box2.scrollTop : 0;
+      $('bookTitle').textContent = v.title;
+      sheetBox.innerHTML = v.html;
+      fitAll(sheetBox);
+      box2.scrollTop = top;
+      return true;
+    }
+    function openSheet(k, more) {
+      sheet = Object.assign({ k }, more);
+      const was = modal.hidden;
+      if (!drawSheet()) return;
+      if (was) { host.openModal(modal); fitAll(sheetBox); }
+      $('bookTitle').focus({ preventScroll: true });
+    }
+
+    /* ---- 書き出しと読み込み ---- */
+    let files = null;      // Claude の中で開いているときに使える、ファイル保存の機能
+    const framed = !!root.claude;
+    if (framed && root.claude.use) Promise.resolve().then(() => root.claude.use('downloads')).then((d) => { files = d || null; if (sheet && sheet.k === 'data' && !modal.hidden) drawSheet(true); }).catch(() => {});
+    /** ふつうのページとして開いているときは、ブラウザの保存を使う */
+    const canSave = () => !!files || (!framed && root.top === root && 'download' in document.createElement('a'));
+    const stamp = () => todayOf().replace(/-/g, '');
+    async function saveFile(name, text, type) {
+      try {
+        if (files) { await files.save({ filename: name, data: new Blob([text], { type }) }); return true; }
+        const f = new File([text], name, { type });
+        // ホーム画面から開いた iPhone では、ふつうの保存だと画面が切り替わって戻れなくなるので、共有から保存する
+        if (navigator.standalone === true && navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return true; }
+        const a = document.createElement('a'), url = URL.createObjectURL(f);
+        a.href = url; a.download = name;
+        document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        return true;
+      } catch (e) { if (!e || e.name !== 'AbortError') toast('保存できませんでした。「文字をコピー」を使ってください', true); return false; }
+    }
+    async function copyText(text, said) {
+      let ok = false;
+      try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
+        const t = document.createElement('textarea');
+        t.value = text; t.setAttribute('readonly', ''); t.className = 'sr'; t.style.userSelect = t.style.webkitUserSelect = 'text';
+        document.body.append(t); t.focus({ preventScroll: true }); t.select(); t.setSelectionRange(0, text.length);
+        try { ok = document.execCommand('copy'); } catch (x) { ok = false; }
+        t.remove();
+      }
+      if (ok) { toast(said); return true; }
+      const t = document.createElement('textarea');
+      t.className = 'field bk-paste'; t.rows = 8; t.readOnly = true; t.value = text;
+      t.addEventListener('focus', () => t.select());
+      ask('コピーできませんでした', t, '', () => {}, true);
+      return false;
+    }
+    const exported = () => { if (write((b) => Object.assign({}, b, { saved: b.list.length }))) refresh(); };
+    const READ_ERR = { broken: 'ファイルが壊れているか、途中までしかありません。今の記録は変えていません。', other: 'このアプリの書き出しではありません。今の記録は変えていません。', version: '新しい版で書き出したファイルです。アプリを更新してから読み込んでください。' };
+    function takeIn(text) {
+      const r = K.readFile(text), say = (t) => { const m = $('bkMsg'); if (m) m.textContent = t; };
+      say('');
+      if (r.error) return say(READ_ERR[r.error]);
+      const m = K.merge(load(), r.data);
+      if (!m.add && !m.people) return say(`新しい記録はありません（${m.same}回分は、すでに入っています）。`);
+      ask('読み込みますか？', `新しいセッション ${m.add}回、新しい人 ${m.people}人を足します。${m.same ? `すでにある${m.same}回は、そのまま残します。` : ''}今の記録は消えません。`, '読み込む', () => {
+        let n = 0;
+        if (write((b) => { const x = K.merge(b, r.data); n = x.add; return x.book; })) { toast(`${n}回分を読み込みました`); host.closeModals(); render(); }
+      }, false, { calm: true });
+    }
+
+    /* ---- 名簿の編集 ---- */
+    const usedBy = (b) => (id) => K.inList(b, id) || !!(session() && session().players.some((x) => x.id === id));
+    /** 成功したら null、だめなら理由を返す */
+    function roster(op, done) {
+      let r = null;
+      const ok = write((b) => { r = K.editRoster(b, op, usedBy(b)); return r.book; });
+      if (!ok) return null;
+      if (r.error === 'duplicate' && r.same.off && op.type === 'add') { roster({ type: 'back', id: r.same.id }, () => done(r.same.id)); toast(`非表示だった「${r.same.name}」を戻しました`); return null; }
+      if (r.error) return NAME_ERR[r.error] || '変えられませんでした';
+      done(r.id);
+      return null;
+    }
+    const addPerson = (done) => askName('新しい人', '', '追加', (v) => roster({ type: 'add', name: v, limit: null }, done));
+    const personOf = (id) => load().roster.find((x) => x.id === id);
+    const joinIn = (id) => {
+      host.fresh();
+      const x = personOf(id), next = x && K.join(host.save, x);
+      if (!next || next === host.save) return refresh();
+      host.put(next);
+      toast(`${x.name} が参加しました`);
+      if (!modal.hidden) host.closeModals();
+      render(true);
+      area.scrollTop = area.scrollHeight;
+    };
+
+    /* ================================================================
+     * 押したとき
+     * ================================================================ */
+    const DO = {
+      back() { go(at.p === 'one' ? (at.fresh ? 'now' : 'list') : 'now'); },
+      start() { newForm(); go('start'); },
+      undo() { if (!undo) return; const n = undo.n; undo = null; if (act(K.removeEntry, n)) toast('元に戻しました'); refresh(); },
+      who(b) { openSheet('who', { id: b.dataset.id || null, p: b.dataset.p }); },
+      buy(b) { if (session()) buyIn(b.dataset.p, session().buy); },
+      buyOther(b) { const p = b.dataset.p, x = session() && session().players.find((y) => y.id === p); if (x) askAmount({ title: `${x.name} のバイイン`, ok: '追加する', min: 1, hint: (v) => { const over = K.overBy(session() || { players: [], log: [] }, p, v); return over ? `上限を${fmt(over)}点超えます` : ''; }, fn: (v) => buyIn(p, v) }); },
+      out(b) { cashOut(b.dataset.p); },
+      addIn(b) { const { id, p } = b.dataset; askAmount({ title: 'バイインを足す', ok: '足す', min: 1, fn: (v) => amend(id, `バイイン ${fmt(v)} を足します`, (s) => K.addIn(s, p, v, Date.now()), '足しました') }); },
+      addOut(b) { const { id, p } = b.dataset; askAmount({ title: 'アウトを足す', ok: '足す', fn: (v) => amend(id, `アウト ${fmt(v)} を足します`, (s) => K.addOut(s, p, v, Date.now()), '足しました') }); },
+      limit(b) {
+        const { id = null, p } = b.dataset, r = look(id) && K.rowOf(look(id), p);
+        if (r) askAmount({ title: '負け可能額', ok: '変える', value: r.limit, min: 1, none: true, fn: (v) => amend(id, '負け可能額を変えます', (s) => K.setLimit(s, p, v, Date.now()), '負け可能額を変えました') });
+      },
+      edit(b) {
+        const { id = null } = b.dataset, n = Number(b.dataset.n), s = look(id), e = s && s.log.find((x) => x.n === n);
+        if (e) askAmount({ title: `${e.k === 'in' ? 'バイイン' : 'アウト'}を直す`, ok: '直す', value: e.v, min: e.k === 'in' ? 1 : 0, fn: (v) => amend(id, `${fmt(e.v)} を ${fmt(v)} に直します`, (x) => K.editEntry(x, n, v), '直しました') });
+      },
+      del(b) {
+        const { id = null } = b.dataset, n = Number(b.dataset.n), s = look(id), e = s && s.log.find((x) => x.n === n);
+        if (!e) return;
+        const title = `${e.k === 'in' ? 'バイイン' : 'アウト'} ${fmt(e.v)} を消します`;
+        if (id === null) ask('この記録を消しますか？', title, '消す', () => amend(null, title, (x) => K.removeEntry(x, n), '消しました')); else amend(id, title, (x) => K.removeEntry(x, n), '消しました');
+      },
+      by(b) { const { id = null, v } = b.dataset, n = Number(b.dataset.n); amend(id, `このフリップを「${BY[v]}」にします`, (s) => K.setBy(s, n, v), `${BY[v]}にしました`); },
+      drop(b) { host.fresh(); const next = K.drop(host.save, b.dataset.p); if (next !== host.save) { host.put(next); toast('セッションから外しました'); } host.closeModals(); render(true); },
+      session() { openSheet('session'); },
+      setBuy() { askAmount({ title: '1回のバイイン額', ok: '決める', value: session().buy, min: 1, fn: (v) => { act(K.setHead, { buy: v }); refresh(); } }); },
+      setBy(b) { act(K.setHead, { by: b.dataset.v }); refresh(); },
+      join() { openSheet('join'); },
+      joinOne(b) { joinIn(b.dataset.p); },
+      joinNew() { addPerson(joinIn); },
+      finish() { if (L.flipOn(host.save.flip.game)) return toast(busyTell(), true); picked = null; go('finish'); },
+      fin(b) { picked = b.dataset.p; refresh(); },
+      end: endSession,
+      // 開始の画面
+      pick(b) {
+        const id = b.dataset.p, on = form.pick.includes(id);
+        if (!on && form.pick.length >= C.people.max) return toast(`${C.people.max}人までです`, true);
+        form.pick = on ? form.pick.filter((x) => x !== id) : form.pick.concat(id);
+        refresh();
+      },
+      formBuy() { askAmount({ title: '1回のバイイン額', ok: '決める', value: form.buy, min: 1, fn: (v) => { form.buy = v; refresh(); } }); },
+      formBy(b) { form.by = b.dataset.v; refresh(); },
+      formLimit(b) { const p = b.dataset.p; askAmount({ title: `${personOf(p).name} の負け可能額`, ok: '決める', value: limitFor(p), min: 1, none: true, fn: (v) => { form.limits[p] = v; refresh(); } }); },
+      formNew() { addPerson((id) => { form.order = [id].concat(form.order.filter((x) => x !== id)); if (form.pick.length < C.people.max && !form.pick.includes(id)) form.pick.push(id); refresh(); }); },
+      begin() {
+        host.fresh();
+        if (session()) return render();
+        const b = load(), name = nameOf(), players = form.pick.map((id) => ({ id, name: name(id), limit: limitFor(id) })), next = K.start(host.save, Object.assign({}, form, { date: K.isDate(form.date) ? form.date : todayOf(), players, t: Date.now() }));
+        if (next === host.save || !b) return;
+        host.put(next);
+        undo = null;
+        go('now');
+        if (!session().seated) toast('フリップの参加者は、次のゲームから替わります');
+      },
+      // 終わったセッション
+      one(b) { go('one', { id: b.dataset.id }); },
+      copyOne() { const r = recordOf(at.id); copyText(K.report(r, nameOf()), '結果をコピーしました'); },
+      oneHead() { openSheet('head', { id: at.id }); },
+      saveHead() {
+        const id = sheet.id, d = $('bkDate').value, n = $('bkName').value;
+        amend(id, '日付と名前を変えます', (s) => K.setHead(s, { date: d, name: n }), '変えました');
+      },
+      oneDel() {
+        const id = at.id, r = recordOf(id);
+        ask('この記録を消しますか？', `${day(r.d)}${r.n ? ` ${r.n}` : ''}（${r.p.length}人）を消します。通算からも消え、元に戻せません。`, '消す', () => { if (write((b) => K.removeRecord(b, id))) { toast('消しました'); go('list'); } });
+      },
+      // 通算
+      span(b) { span = b.dataset.v; refresh(); },
+      kind(b) { onlyFlip = b.dataset.v === 'flip'; refresh(); },
+      line(b) {
+        const id = b.dataset.p, k = lines.indexOf(id), free = lines.indexOf(null);
+        if (k >= 0) { if (lines.filter(Boolean).length < 2) return; lines[k] = null; } else if (free < 0) return toast(`グラフに出せるのは${C.compare}人までです`, true); else lines[free] = id;
+        refresh();
+      },
+      // 名簿
+      newName() { addPerson(() => { toast('追加しました'); render(true); }); },
+      person(b) { openSheet('person', { p: b.dataset.p }); },
+      rename(b) {
+        const id = b.dataset.p;
+        askName('名前を変える', personOf(id).name, '変える', (v) => roster({ type: 'name', id, name: v }, () => { act(K.rename, id, personOf(id).name); toast('名前を変えました'); refresh(); }));
+      },
+      baseLimit(b) { const id = b.dataset.p; askAmount({ title: '標準の負け可能額', ok: '決める', value: personOf(id).limit, min: 1, none: true, fn: (v) => { roster({ type: 'limit', id, limit: v }, () => toast('保存しました')); refresh(); } }); },
+      hide(b) { const id = b.dataset.p; roster({ type: 'remove', id }, () => toast(personOf(id) ? '非表示にしました' : '消しました')); host.closeModals(); render(true); },
+      show(b) { roster({ type: 'back', id: b.dataset.p }, () => toast('名簿に戻しました')); refresh(); },
+      // 書き出し・読み込み
+      data() { openSheet('data'); },
+      async saveJson() { if (await saveFile(`roulette-${stamp()}.json`, K.exportJson(load(), new Date().toISOString()), 'application/json')) { toast('書き出しました'); exported(); } },
+      async copyJson() { if (await copyText(K.exportJson(load(), new Date().toISOString()), 'コピーしました。メモなどに貼り付けて残してください')) exported(); },
+      async saveCsv() { if (await saveFile(`roulette-${stamp()}.csv`, K.exportCsv(load()), 'text/csv')) toast('書き出しました'); },
+      copyCsv() { copyText(K.exportCsv(load()).slice(1), 'コピーしました'); },
+      paste() { takeIn($('bkPaste').value); },
+      copyRaw() { copyText(String(raw), 'コピーしました'); },
+      renew() { ask('新しく始めますか？', '読めない記録を消して、空の記録から始めます。元に戻せません。先に中身をコピーしてください。', '消して始める', () => { try { localStorage.removeItem(KEY); } catch (e) { /* 保存できない環境 */ } book = null; render(); }); },
+    };
+    const onClick = (e) => { const b = e.target.closest('[data-do]'); if (b && !b.disabled) DO[b.dataset.do](b); };
+    box.addEventListener('click', onClick);
+    sheetBox.addEventListener('click', onClick);
+    nav.innerHTML = TABS.map(([p, n]) => `<button type="button" data-p="${p}">${n}</button>`).join('');
+    nav.addEventListener('click', (e) => { const p = e.target.dataset.p; if (p && p !== at.p) go(p); });
+    // 日付・名前・スイッチ。開始の画面では控えるだけ、途中ではすぐ保存する
+    const onChange = (e) => {
+      const { id, value } = e.target;
+      if (id === 'bkFile') { const f = e.target.files[0]; if (f) f.text().then(takeIn, () => { $('bkMsg').textContent = READ_ERR.broken; }); e.target.value = ''; return; }
+      if (at.p === 'start' && modal.hidden) { if (id === 'bkDate') form.date = value; else if (id === 'bkName') form.name = value; else if (id === 'bkFirst') form.first = e.target.checked; return; }
+      if (sheet && sheet.k === 'session' && !modal.hidden && session()) {
+        if (id === 'bkDate') { if (!K.isDate(value)) { e.target.value = session().date; return; } act(K.setHead, { date: value }); } else if (id === 'bkName') act(K.setHead, { name: value });
+        render(true);
+      }
+    };
+    for (const x of [box, sheetBox]) { x.addEventListener('change', onChange); x.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !e.isComposing) e.target.blur(); }); }
+    box.addEventListener('input', (e) => { if (at.p === 'start' && e.target.id === 'bkName') form.name = e.target.value; });
+
+    /* ---- 初めて開いたとき：今のフリップの参加者を名簿に入れるか聞く ---- */
+    function hello() {
+      const b = load();
+      if (b.began || broken || b.roster.length || session()) return;
+      const names = [...new Set(host.save.flip.people.filter((x) => !x.out).map((x) => K.cleanName(x.name)).filter(Boolean))];
+      const end = (add) => {
+        write((x) => { let y = Object.assign({}, x, { began: true }); if (add) for (const n of names) y = K.editRoster(y, { type: 'add', name: n, limit: null }).book; return y; });
+        if (add) toast(`${names.length}人を名簿に入れました`);
+        render();
+      };
+      const body = document.createElement('div');
+      body.innerHTML = `<b>${names.map(esc).join('・')}</b><br>あとから名前を変えたり、ほかの人を足したりできます。`;
+      if (names.length) ask('フリップの参加者を\n名簿に入れますか？', body, '入れる', () => end(true), false, { calm: true, no: ['入れない', () => end(false)] });
+    }
+
+    return {
+      /** 起動時：保管まで終わっていたのに残ったセッションを片付ける */
+      tidy(save) { return save.session ? K.recover(save, load()) : save; },
+      show() { box.hidden = false; render(); hello(); },
+      hide() { box.hidden = true; host.syncBack(); },
+      /** 開始・終了・詳細のように、「戻る」がある画面を開いているか */
+      deep() { return !box.hidden && !head.hidden; },
+      back() { if (!box.hidden && !head.hidden) DO.back(); },
+      /** ほかのタブで変わったとき・戻ってきたとき */
+      refresh() { if (!box.hidden) refresh(); },
+      home() { at = { p: 'now' }; },
+      resize() {
+        if (box.hidden) return;
+        if (at.p === 'rank') return render(true);      // グラフは幅に合わせて描き直す
+        for (const r of [box, sheetBox]) { for (const x of r.querySelectorAll('[data-fit]')) x.style.fontSize = ''; fitAll(r); }
+      },
+      KEY,
+    };
+  };
+})(window);
