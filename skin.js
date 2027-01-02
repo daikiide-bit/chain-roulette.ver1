@@ -114,6 +114,7 @@
     hot: {
       'frh-a': '#ffe7a0', 'frh-b': '#ff6a1a', 'frh-c': '#6a1200', 'frh-glow': 'rgba(255, 90, 20, .85)',
       'bg-hot': 'radial-gradient(110% 75% at 50% 58%, #b0340a 0%, #5a1005 46%, #160402 100%)',
+      'frh2-a': '#fff3b0', 'frh2-b': '#ffb31a', 'frh2-c': '#7a0a00', 'frh2-glow': 'rgba(255, 190, 40, .8)', 'bg-hot2': 'repeating-conic-gradient(#6a0a00 0 7.5deg, #9c2400 7.5deg 15deg)',      // 超激アツ
       't-hot-fill': 'linear-gradient(180deg, #fffbe0 10%, #ffc23a 40%, #f0430a 55%, #ffb25a)', 't-hot-in': '#4a0c00', 't-hot-out': '#ff8a2b',
       't-hot-aura': 'rgba(255, 90, 10, 1)',
     },
@@ -188,6 +189,7 @@
   /** 演出の光・粒子・暗転の色（app.js が読む） */
   const FX = {
     show: { gold: ['#ffd24a', '#fff1b5', '#ffab1f'], haloGold: '#ffe9a8', flashGold: '#ffe28a', ringGold: '#fff1b5', emberGold: '#ffb52b', emberLow: '#7a3d00', lead: '#ffe08a', orbTop: '#c79a3a', goldMid: '#f3c04b' },
+    stockfx: { gem: ['#ff5fa8', '#ffd0e6', '#ffe27a'] },
     kaku: { kaku: ['#c56bff', '#f1d3ff', '#8a2cff'], crackKaku: '#a53dff', shardKaku: '#dca3ff', plateKaku: '#170530', flashKaku: '#c884ff', ringKaku: '#e9c4ff' },
     super: { rainbow: ['#ff4d79', '#ff9d3c', '#ffe95c', '#4fe38a', '#48c4ff', '#8d74ff', '#f56bf0'] },
     fire: { fire: ['#ffcf3a', '#ff7a14', '#ff3b00'], flashFire: '#ff7a14' },
@@ -313,7 +315,7 @@
     fx.superBg = p.spin7.map((c) => { const [L, C, H] = toLch(parse(c)); return lch(light ? 0.86 : Math.min(L, 0.62), light ? C * 0.6 : Math.max(C, 0.05) * 0.95, H); });
     Object.assign(vars, {
       mask: `rgba(${parse(p.bg).slice(0, 3).map((x) => Math.round(x * 255))}, .74)`, ink: p.bg, gold: p.main, 'bg-chain': disc('120% 70%', halo(p.tint[0]), 48), 'bg-rate': disc('110% 75%', halo(p.tint[1]), 48), 'bg-flip': disc('110% 75%', halo(p.tint[2]), 48),
-      'bg-kaku': disc('110% 75%', halo(p.kaku, true), 46), 'bg-hot': disc('110% 75%', halo(p.hot, true), 46),
+      'bg-kaku': disc('110% 75%', halo(p.kaku, true), 46), 'bg-hot': disc('110% 75%', halo(p.hot, true), 46), 'bg-hot2': `repeating-conic-gradient(${halo(p.hot, true)[1]} 0 7.5deg, ${(([, C, H]) => lch(light ? 0.85 : 0.34, C * (light ? 0.6 : 0.75), H))(toLch(parse(p.hot)))} 7.5deg 15deg)`,
       'frame-super': `conic-gradient(${[...p.spin7, p.spin7[0]].join(', ')})`,
       arrow: BASE.arrow.arrow.replace('%23b9c4e8', `%23${words(toLch(parse('#b9c4e8'))).slice(1)}`),
     });

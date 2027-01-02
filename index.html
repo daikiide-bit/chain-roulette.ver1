@@ -19,7 +19,7 @@
 
 <div id="bg" aria-hidden="true">
   <i class="bg-kakuhen"></i><canvas class="bg-super" id="bgSuper" width="256" height="256"></canvas>
-  <i class="bg-rate"></i><i class="bg-flip"></i><i class="bg-hot"></i><i class="bg-start"></i><i class="bg-gold"></i><i class="bg-fire"></i><i class="bg-thunder"></i><i class="bg-kiwami"></i><i class="bg-omen"></i>
+  <i class="bg-rate"></i><i class="bg-flip"></i><i class="bg-hot"></i><i class="bg-hot2"></i><i class="bg-start"></i><i class="bg-gold"></i><i class="bg-fire"></i><i class="bg-thunder"></i><i class="bg-kiwami"></i><i class="bg-stage" id="bgStage"></i><i class="bg-last"></i><i class="bg-omen"></i>
 </div>
 
 <div id="app">
@@ -37,13 +37,13 @@
   </header>
 
   <section class="hud chain-only" aria-label="ゲームの状態">
-    <div class="hud-top"><p id="modeLabel" class="mode">通常モード</p><div class="total"><span>合計</span><b id="total">0</b></div></div>
+    <div class="hud-top"><p id="modeLabel" class="mode">通常モード</p><p id="sure" class="sure" hidden>負けなし</p><div id="stock" class="stock" role="img" hidden></div><div class="total"><span>合計</span><b id="total">0</b></div></div>
     <div class="mult"><span class="mult-x">×</span><b id="mult">1</b></div>
     <div id="pips" class="pips" aria-hidden="true"></div>
     <dl class="stats">
       <div><dt>連チャン</dt><dd id="chain">0回</dd></div>
       <div class="wide"><dt>獲得予定</dt><dd id="points">+100</dd></div>
-      <div><dt>継続率</dt><dd id="rate">50%</dd></div>
+      <div><dt id="rateName">継続率</dt><dd id="rate">50%</dd></div>
     </dl>
     <p id="pointsOf" class="points-of" hidden></p>
   </section>
@@ -60,13 +60,13 @@
   </section>
 
   <section class="hud flip-only" aria-label="フリップの状態">
-    <div class="hud-top fl-only-top"><p id="flNext" class="mode"></p><button type="button" id="flShield" class="fl-shield" hidden></button></div>
+    <div class="hud-top fl-only-top"><p id="flNext" class="mode"></p><p id="flSure" class="sure" hidden>受け取り確定</p><button type="button" id="flShield" class="fl-shield" hidden></button></div>
     <div class="mult rate-now"><b id="flNow">?</b></div>
     <div id="flMode" class="fl-mode" hidden><span id="flModeName">払う人</span><div class="seg fl-pay-seg" role="group" aria-labelledby="flModeName"></div></div>
     <p class="rate-sub fl-sub"><span id="flSub"></span></p>
-    <dl class="stats">
+    <dl class="stats" id="flStats">
       <div><dt id="flAName"></dt><dd id="flA"></dd></div>
-      <div class="wide"><dt id="flBName"></dt><dd id="flB"></dd></div>
+      <div class="wide"><dt id="flBName"></dt><dd id="flB"><span></span><em id="flLamps" class="lamps" role="img" hidden></em></dd></div>
       <div><dt id="flCName"></dt><dd id="flC"></dd></div>
     </dl>
     <p class="fl-pair"><button type="button" id="flPair"></button></p>
@@ -131,6 +131,7 @@
       <div><dt>連チャン</dt><dd id="resChain"></dd></div>
       <div><dt id="resTotalName">合計</dt><dd id="resTotal"></dd></div>
     </dl>
+    <p id="resStage" class="res-stage" hidden></p>
     <div id="resFlow" class="flow" role="group"><ol></ol></div>
     <div class="res-go">
       <button type="button" id="again" class="spin again">もう一度遊ぶ</button>
@@ -169,6 +170,7 @@
       <p id="flDelta" class="res-delta"><span></span></p>
       <p class="fl-pay"><span>1人あたりの支払い</span><b id="flPay"></b></p>
       <p id="flCalc" class="fl-calc"></p>
+      <p id="flStage" class="res-stage" hidden></p>
     </div>
     <div class="fl-table"><table><thead><tr><th scope="col">収支表<span id="flTopNote" class="top-note" hidden>★最高</span></th><th scope="col">今回</th><th scope="col">合計</th></tr></thead><tbody id="flRows"></tbody></table></div>
     <div class="fl-foot">
@@ -195,6 +197,7 @@
       <button type="button" id="flUndo2" class="plain">直前の1ゲームを取り消す</button>
       <button type="button" id="flReset" class="reset">収支をリセット</button>
       <p id="flHistoryLock" class="note" hidden>取り消しとリセットは、ゲームが終わるとできます。</p>
+      <p class="fl-best"><span>激アツステージの最高連チャン</span><b id="flBest"></b></p>
       <h3>直近20ゲーム</h3>
       <ol id="flipHistory" class="history"></ol>
     </div>
@@ -209,6 +212,7 @@
       <div><dt>プラス率（ルーレット）</dt><dd id="recPlus"></dd></div>
       <div><dt>1ゲーム平均<small>報酬込み</small></dt><dd id="recAll"></dd></div>
       <div><dt>1ゲーム平均<small>ルーレットだけ</small></dt><dd id="recAvg"></dd></div>
+      <div class="wide"><dt>ステージの最高連チャン</dt><dd id="recStage"></dd></div>
     </dl>
     <p id="recTheory" class="note"></p>
     <h3>「確変?!」の演出</h3>
@@ -229,21 +233,29 @@
     <ul class="help">
       <li><b class="b-stop">STOP</b><span>基準ポイント × 倍率を獲得して終了</span></li>
       <li><b class="b-double ink">×2</b><span>倍率が2倍になり、もう一回</span></li>
-      <li><b class="b-kakuhen">確変?!</b><span>確変・逆払い・×0のどれかに分岐（今は確変<i id="helpSplit"></i>）。タップしたタイミングで決まる。確変なら倍率2倍で、次の<i id="helpSpins"></i>スピンは続きやすい確変ルーレット</span></li>
-      <li><b class="b-super ink">超確変</b><span>倍率2倍。終了まで逆払いなしの超確変ルーレット</span></li>
+      <li><b class="b-kakuhen">確変?!</b><span>確変・逆払い・×0のどれかに分岐（今は確変<i id="helpSplit"></i>）。タップしたタイミングで決まる。確変なら倍率2倍で、確変ステージに入る</span></li>
       <li><b class="b-reverse">逆払い</b><span>基準ポイント × 倍率を失って終了</span></li>
       <li><b class="b-zero">×0</b><span>帳消し。それまでの獲得予定が0になって終了</span></li>
     </ul>
+    <h3 data-jump="確変">確変ステージ</h3>
+    <p>確変に入ると、逆払いと×0がなくなり、負けなしになります。自動で回り続け、STOPで終わるか、COMPLETEまで続きます。</p>
+    <ul class="help">
+      <li><b class="b-stop">STOP</b><span>復活ストックがあれば、1個使って続く。連チャン数と倍率はそのまま。なければ、今の倍率を獲得して終了</span></li>
+      <li><b class="b-twice">ダブル</b><span>倍率4倍、連チャン2回分。上限まで残り1回のときは、倍率2倍、1回分</span></li>
+      <li><b class="b-revive">復活＋1</b><span>復活ストックが1個増えて続く。すでに2個なら×2と同じ</span></li>
+      <li><b class="b-super ink">超確変</b><span>倍率2倍で復活ストックも1個増え、超確変ステージに上がる。STOPが減り、ダブルが増えて、終わるまで続く</span></li>
+    </ul>
+    <p>復活ストックは1個持って始まり、2個まで持てます。持っている間は「次も必ず続く」、ないときは「次も続く確率」が出ます。</p>
     <h3 data-jump="予告">回転中の予告</h3>
     <p>回り始めてすぐに、盤の中央が光ることがあります。先に決まった結果のヒントで、<b>青＜緑＜赤＜虹</b>の順に期待できます。予告が結果や確率を変えることはありません。</p>
     <table id="helpOmen" class="help-table omen-table">
       <caption id="helpOmenCap"></caption>
-      <thead><tr><th scope="col">予告</th><th scope="col">連チャン<br>通常中</th><th scope="col">連チャン<br>確変中</th><th scope="col">フリップ<br>勝負盤</th></tr></thead>
+      <thead><tr><th scope="col" rowspan="2">予告</th><th scope="colgroup" colspan="3">連チャン</th><th scope="colgroup" colspan="2">フリップ</th></tr><tr><th scope="col">通常</th><th scope="col">確変</th><th scope="col">超確変</th><th scope="col">勝負盤</th><th scope="col">激アツ</th></tr></thead>
       <tbody></tbody>
     </table>
     <p id="helpOmenOff" class="note"></p>
-    <p>良い結果とは、次のマスです。<br><b>通常中</b>：確変?!、×3以上<br><b>確変中</b>：超確変、×3以上<br><b>勝負盤</b>：×3以上、＋5倍以上、盾、激アツ</p>
-    <p>虹が出たら、必ずこのどれかに止まります。「確変?!」に止まったあとの分岐は、予告では決まりません。超確変中・スタート盤・激アツ盤・レートでは出ません。</p>
+    <p>良い結果とは、次のマスです。<br><b>通常中</b>：確変?!、×3以上<br><b>確変中</b>：超確変、ダブル、復活＋1<br><b>超確変中</b>：ダブル、復活＋1<br><b>勝負盤</b>：×3以上、＋5倍以上、盾、激アツ<br><b>激アツ中</b>：当たりすべて</p>
+    <p>虹が出たら、必ずこのどれかに止まります。「確変?!」に止まったあとの分岐は、予告では決まりません。スタート盤・突入盤・レートでは出ません。</p>
     <p>「設定」の演出モードで、標準・メリハリ（赤と虹だけ）・告知（止まる直前に虹だけ）・予告なしを選べます。止まる直前には、針が指しているマスの名前が盤の上に出ます。</p>
     <h3 data-jump="確変?!">「確変?!」の演出</h3>
     <p>文字の色で期待度が変わります。青＜緑＜赤＜虹の順に、確変に入りやすくなります。</p>
@@ -271,7 +283,7 @@
     <h3>高速再生（▶&#xFE0E;▶&#xFE0E;）</h3>
     <p>SPINの右の<b>▶&#xFE0E;▶&#xFE0E;</b>を押すと、オンの間は自動で回り、回転と演出が短くなります。3つのルーレットで使え、回転中や演出中でもいつでも切り替えられます。速さが変わるだけで、結果と確率は変わりません。</p>
     <p>「確変?!」は、無作為な位置で自動で止まります。自分で止めたいときは、止まる前にオフにします。1ゲームが終わると結果画面で止まり、次のゲームは最初の1回だけSPINを押して始めます。レートは1回で終わるので、短くなるだけです。画面を開き直すとオフに戻ります。</p>
-    <p>「設定」の「見せ場は通常の速さ」がオンなら、赤か虹の予告、確変?!、確変・超確変の突入、激アツ、×5以上、COMPLETE、MAXだけは元の速さで見せます。その間はボタンに「見せ場」と出て、終わると高速に戻ります。</p>
+    <p>「設定」の「見せ場は通常の速さ」がオンなら、赤か虹の予告、確変?!、×5以上、COMPLETE、MAXと、ステージの突入・昇格・復活・残り1回での当たり・終了だけは、元の速さで見せます。その間はボタンに「見せ場」と出て、終わると高速に戻ります。</p>
     <h3>設定の保存</h3>
     <p>「設定」の「保存」で、今の配分や点数に名前を付けて、ルーレットごとに3つまで残せます。呼び出す前に、平均値・分散度・上限などの違いを確認できます。参加者・収支・履歴・音・デザインは保存しません。ゲームの途中は呼び出せません。</p>
     <h3>デザイン</h3>
@@ -294,9 +306,18 @@
       <li><b class="b-flose">没収</b><span>獲得予定がなくなり、0点で終了</span></li>
       <li><b class="b-reverse">逆払い</b><span>回した人が、払う人それぞれに獲得予定の点数を払って終了</span></li>
       <li><b class="b-fshield">盾</b><span>没収か逆払いを1回だけ防ぐ。防ぐと盾は消え、獲得予定はそのまま。持っている間は右上に「盾あり」と出て、防げるマスに盾の印が付く。その間に盾のマスが出たら<i id="helpGuard"></i>になる</span></li>
-      <li><b class="b-fhot">激アツ</b><span>続けて激アツ盤を必ず1回回す。盾は持ち越す</span></li>
+      <li><b class="b-fhot">激アツ</b><span>激アツステージに入る。その時点で、受け取りが確定する</span></li>
     </ul>
     <p>上限（今は<i id="helpFlipLimit"></i>倍）に達するとMAXになり、その点数で終わります。「自動再スピン」をオンにすると、スタート盤を回したあとは終わるまで自動で回ります。</p>
+    <h3 data-jump="激アツ">激アツステージ</h3>
+    <p>没収・逆払い・STOPはなく、獲得予定が減ることもありません。自動で回り続けます。</p>
+    <ol class="steps">
+      <li>突入盤を回します。必ず当たり、これが1連チャン目になります。</li>
+      <li>残り3回で激アツ盤を回します。<b>当たると点数と連チャン数が増え、残りが3回に戻ります。</b>ハズレは、残りが1回減るだけです。</li>
+      <li>3連チャンすると超激アツステージに上がります。当たりが大きく、出やすくなり、終わるまで続きます。</li>
+      <li>残りが0回になると、そのときの獲得予定で確定して精算します。勝負盤には戻りません。</li>
+    </ol>
+    <p>次も当たる確率（残り3回のとき）は<i id="helpNext"></i>です。平均は<i id="helpRun"></i>。フリップの「設定」の「激アツの続きやすさ」で変えられます。盾はステージ中は使いません。</p>
     <p>同じ人が続けて回すと、結果に「2連勝」のように出ます。1ゲームの最高獲得を更新した人には、収支表に「★最高」の印が付きます。</p>
     <h3>払う人の2つのモード</h3>
     <p><b>毎回選ぶ</b>：払う人を1人以上選んでから回します。前回の参加者が最初から選ばれています。<br><b>総取り</b>：選ばずに回せます。回す人のほかの全員が払う人になります。</p>
@@ -313,8 +334,8 @@
     <h3>フリップの確率</h3>
     <div id="helpFlipOdds"></div>
     <p>今の設定の平均値は<i id="helpFlipAvg"></i>です。払う人1人が払う額の平均で、逆払いはマイナスとして数えます。プラスで終わる確率は<i id="helpFlipPlus"></i>、勝負盤で負ける確率は、盾がなければ毎回<i id="helpFlipRisk"></i>です。SPINボタンの「今の期待値」は、今の状態から終わるまで回したときの、1人あたりの平均です。</p>
-    <p>平均連チャン数は、1ゲームで回す回数の平均で、今は<i id="helpFlipTurns"></i>です。スタート盤と激アツ盤も1回と数えます。ふだんは「自動」で、ほかの設定から決まります。数字を決めると、STOP・没収・逆払いの出やすさが変わり、平均値はそのままで、長く続くゲームにも早く終わるゲームにもできます。</p>
-    <p>平均値・平均連チャン数・分散度・勝負盤の項目と出現率は、フリップ画面の「設定」で変えられます。どれか1つを動かしても、ほかの数字は保たれます。スタート盤と激アツ盤は変わりません。ゲームの途中で配分が変わることもありません。</p>
+    <p>平均連チャン数は、1ゲームで回す回数の平均で、今は<i id="helpFlipTurns"></i>です。スタート盤も1回と数え、激アツステージの中は数えません。ふだんは「自動」で、ほかの設定から決まります。数字を決めると、STOP・没収・逆払いの出やすさが変わり、平均値はそのままで、長く続くゲームにも早く終わるゲームにもできます。</p>
+    <p>平均値・平均連チャン数・分散度・勝負盤の項目と出現率は、フリップ画面の「設定」で変えられます。どれか1つを動かしても、ほかの数字は保たれます。スタート盤と、激アツステージの盤は変わりません。ゲームの途中で配分が変わることもありません。</p>
     <p><b>フリップの勝率が同じなら、平均や分散度をどう変えても、長い目で見た全員の収支は0になります。</b></p>
     <p class="note">当たる確率は、見えているマスの幅のとおりです。「確変?!」の分岐も、演出の盤面に見えている区画の大きさのとおりです。</p>
   </div>
@@ -373,6 +394,7 @@
       <div class="row" data-jump="基本"><label for="flBase">基準ポイント</label><input id="flBase" type="number" inputmode="numeric" min="1" max="1000000" step="1"></div>
       <div class="row"><span id="flLimitLabel">上限<small>達するとMAXで終わる</small></span><div class="seg" id="flLimitSeg" role="group" aria-labelledby="flLimitLabel"></div></div>
       <div class="row"><span id="flPayLabel">払う人<small>総取りは、ほかの全員が払う</small></span><div class="seg fl-pay-seg" role="group" aria-labelledby="flPayLabel"></div></div>
+      <div class="row stack"><span id="flLenLabel">激アツの続きやすさ</span><div class="seg" id="flLenSeg" role="group" aria-labelledby="flLenLabel"></div><p id="flRun" class="note"></p></div>
       <div class="tune">
         <div class="bars-head" data-jump="参加者"><h3>参加者</h3><span id="flCount"></span></div>
         <ul id="flPeople" class="fl-people"></ul>
@@ -386,7 +408,7 @@
         <p class="ends"><span id="flAvgMin"></span><b id="flAvgTimes"></b><span id="flAvgMax"></span></p>
       </div>
       <div class="tune">
-        <div class="tune-head"><label for="flTurns">平均連チャン数<small>1ゲームで回す回数の平均</small></label><button type="button" id="flTurnsAuto" class="auto" aria-pressed="true">自動</button><input id="flTurns" type="number" inputmode="decimal" step="any"></div>
+        <div class="tune-head"><label for="flTurns">平均連チャン数<small>1ゲームで回す回数の平均。激アツステージの中は数えない</small></label><button type="button" id="flTurnsAuto" class="auto" aria-pressed="true">自動</button><input id="flTurns" type="number" inputmode="decimal" step="any"></div>
         <input id="flTurnsRange" class="slider" type="range" min="0" max="1000" step="1" aria-label="平均連チャン数">
         <p class="ends"><span id="flTurnsMin"></span><b id="flTurnsNow"></b><span id="flTurnsMax"></span></p>
         <p id="flTurnsStuck" class="note" hidden>今の項目と固定では、動かせません。STOP・没収・逆払いのどれかの固定を外すか項目を増やすと、動かせます。</p>
@@ -410,7 +432,7 @@
         <ul id="flItems" class="rate-bars chain-items"></ul>
         <div class="rate-add"><select id="flNew" class="field" aria-label="追加する項目"></select><button type="button" id="flAddItem" class="plain">追加</button></div>
         <p id="flFightMsg" class="rate-msg" role="status"></p>
-        <p class="note">出現率と「＋ − × ÷」の数字は、押して変えられます。＋と−の数字は、基準ポイントの何倍かです。鍵を閉じた項目（金色）は、平均値・平均連チャン数・分散度を動かしても出現率が変わりません。出現率を入れた項目は自動で固定されます。STOPは削除できず、出現率は5%以上です。スタート盤と激アツ盤は変わりません。</p>
+        <p class="note">出現率と「＋ − × ÷」の数字は、押して変えられます。＋と−の数字は、基準ポイントの何倍かです。鍵を閉じた項目（金色）は、平均値・平均連チャン数・分散度を動かしても出現率が変わりません。出現率を入れた項目は自動で固定されます。STOPは削除できず、出現率は5%以上です。スタート盤と、激アツステージの盤は変わりません。</p>
         <button type="button" id="flTuneReset" class="plain">標準の配分に戻す</button>
       </div>
     </fieldset>
