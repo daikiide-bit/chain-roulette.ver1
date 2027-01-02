@@ -7,6 +7,15 @@
 
   /* アップデート履歴（新しい順）。更新したら、先頭に [日付, 見出し, 内容] を足す。見出しはホームに出るので12文字くらいまで */
   const UPDATES = [
+    ['2027/1/2', '回転中の予告を追加', [
+      '回り始めに、盤が青・緑・赤・虹に光ってヒントを出す。この順に期待できる（結果と確率は変わらない）',
+      '「演出モード」を追加。標準・メリハリ・告知・予告なしから選べる',
+      '止まる直前に、針が指しているマスの名前を大きく表示',
+      '弱い結果は短く、強い結果は大きく。高速再生中も、見せ場だけは通常の速さで見せる',
+      '結果画面に、止まったマスの流れ・自己ベスト・連勝・最高獲得を表示',
+      '設定に名前を付けて、ルーレットごとに3つまで保存できる',
+      '音量を4段階に変更。上のボタンを大きくし、人の選択を画面の下半分でできるように',
+    ]],
     ['2027/1/2', 'マスをタップで説明', ['回す前に盤のマスをタップすると、出る確率・効果・止まったときの点数が出る', 'フリップの「盾なし」の表示をなくし、盾を持っている間だけ「盾あり」と表示。防げる没収と逆払いのマスには、盾の印が付く', 'フリップに、何回目かを表示', '設定と遊び方に目次を追加。押すと、その項目まで移る', '標準デザインの読みにくい文字の色を修正。遊んでいる間は、画面が自動で暗くならない（対応端末のみ）']],
     ['2027/1/2', '高速再生とデザイン', ['SPINの右に「▶︎▶︎」を追加。オンの間は自動で回り、回転と演出が短くなる。途中でいつでも切り替えられる', 'フリップの設定に「平均連チャン数」を追加', '設定にデザインを追加。深海司令室・重機ドック・ネオン街・漆と金箔と、3色を選べるカスタム']],
     ['2027/1/2', '払う人を選べるように', ['フリップで、点数を払う人を毎回選べる（前回の参加者を最初から選択）', '選ばずに回せる「総取りモード」を追加。ほかの全員が払う', '回す人と払う人を盤の上に表示。結果と履歴にも払う人を表示', '連チャンの結果画面から、1回のタップでフリップへ移れる']],
@@ -35,6 +44,17 @@
   /* 高速再生。spin: 回転の秒数、show: ふつうの演出の倍率、big: 見せ場（BIG）の倍率、wait: 次のスピンまでの秒数 */
   const FAST = { spin: 1.2, show: 4, big: 2.5, wait: 0.15 };
   const BIG = ['branch', 'kakuhenEntry', 'superEntry', 'flHot', 'complete', 'flMax'];
+  /** 高速中でも通常の速さに戻す見せ場。×5 以上で続くときも含む */
+  const isClimax = (name, c) => BIG.includes(name) || (['chain', 'chainEntry', 'flMul'].includes(name) && Number(String(c.cell).slice(1)) >= 5);
+  /* 回転中の予告。k は logic.js の OMENS。at: 回し始めてから出すまでの秒数、late: 止まる何秒前に出すか（告知モード） */
+  const OMEN = { at: 0.3, late: 1, name: { blue: '青', green: '緑', red: '赤', rainbow: '虹' }, word: { blue: '', green: 'チャンス', red: '激アツ', rainbow: '確定' }, buzz: { blue: 15, green: [30, 40, 30], red: [90, 40, 90, 40, 200], rainbow: [60, 30, 60, 30, 60, 30, 280] } };
+  const OMEN_NOTE = {
+    std: '青・緑・赤・虹の予告が出ます。この順に、良い結果になりやすくなります。',
+    sharp: '青と緑は出ません。赤か虹が出たときだけ熱くなります。',
+    notice: '止まる約1秒前に、虹だけが出ます。出れば良い結果が確定です。',
+    none: '予告を出しません。',
+  };
+  const CALL_TIME = 1.2;      // 止まる何秒前から、針が指すマスの名前を出すか
 
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const fmt = (n) => Math.abs(n).toLocaleString('ja-JP');
@@ -144,7 +164,14 @@
    * 変えるのは「1コマで進める時間の量」だけ。回転の終点・回転数・抽選の結果には触れない。
    * 毎コマ warp() を読むので、途中で切り替えても位置は飛ばず、速さだけが変わる。保存はしない（再読込でオフに戻る） */
   let fast = false, pace = FAST.show;      // pace: いま動いている回転・演出を、高速のときに進める倍率
-  const warp = () => (fast && phase !== 'result' ? pace : 1);
+  let slow = false;      // 見せ場の間。高速中でも通常の速さにする（高速のオン・オフと、自動で進むことは変わらない）
+  const warp = () => (fast && !slow && phase !== 'result' ? pace : 1);
+  function setSlow(on) {
+    slow = on;
+    $('fast').classList.toggle('slow', on && fast);
+    $('fast').querySelector('b').textContent = on && fast ? '見せ場' : '高速';
+    retime();
+  }
   /** CSS と motion の動きも同じ速さにする。くり返す動き（電球や点滅）は、ちらつかないように元の速さのまま */
   function retime() {
     if (!document.getAnimations) return;
@@ -164,7 +191,7 @@
   function setFast(on) {
     fast = on;
     $('fast').setAttribute('aria-pressed', on);
-    retime();
+    setSlow(slow);
     if (phase !== 'idle') return;      // 回転中と演出中は、速さだけが変わる
     if (!on) { if (!save.settings.auto) stopAuto(); return; }
     // 待っているときは、その場で回し始める。レートは1回で終わるので、速さだけを変える
@@ -177,8 +204,10 @@
    * 音（Web Audio で合成）
    * ================================================================ */
   const SFX = (() => {
-    let ac = null, comp = null, bus = null, noiseBuf = null;
-    const live = () => ac && ac.state === 'running' && save.settings.sound;
+    let ac = null, comp = null, master = null, bus = null, noiseBuf = null;
+    /* 音量。0: なし、1: 小、2: 中、3: 大。どの音も同じ上限（CAP）に収めてから、最後に音量を掛ける */
+    const VOLUME = [0, 0.45, 1, 1.8], CAP = 0.5, LINE = 0.8;
+    const live = () => ac && ac.state === 'running' && save.settings.volume > 0;
     /** 回転音・決定音・当たりの音だけ、デザインに合わせて音色を変える（長さとタイミングは変えない）。v: skin.js の voice */
     let v = null;
     const voiced = (fn) => (...a) => { v = Skin.voice; try { fn(...a); } finally { v = null; } };
@@ -186,13 +215,17 @@
     const brief = (sec) => (fast ? Math.max(sec / warp(), Math.min(sec, 0.05)) : sec);
 
     function unlock() {
-      if (!save.settings.sound) return;
+      if (!save.settings.volume) return;
       if (!ac) {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
         try { ac = new AC(); } catch (e) { return; }
         comp = ac.createDynamicsCompressor();
-        comp.connect(ac.destination);
+        const cap = ac.createWaveShaper(), knee = CAP * 0.7;      // knee までは元のまま、そこから CAP へなめらかに抑える
+        cap.curve = Float32Array.from({ length: 2049 }, (_, i) => { const x = i / 1024 - 1, y = Math.abs(x); return Math.sign(x) * (y <= knee ? y : knee + (CAP - knee) * Math.tanh((y - knee) / (CAP - knee))); });
+        master = ac.createGain();
+        volume();
+        comp.connect(cap); cap.connect(master); master.connect(ac.destination);
         newBus();
         noiseBuf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
         const d = noiseBuf.getChannelData(0);
@@ -202,7 +235,22 @@
     }
     function resume() { if (ac) { const p = ac.resume(); if (p) p.catch(() => {}); } }
     function suspend() { if (ac) { const p = ac.suspend(); if (p) p.catch(() => {}); } }
-    function newBus() { bus = ac.createGain(); bus.gain.value = 0.8; bus.connect(comp); }
+    function newBus() { bus = ac.createGain(); bus.gain.value = LINE; bus.connect(comp); sounding = burst = -1; eased = false; }
+    /** 設定の音量に合わせる */
+    function volume() { if (master) { if (ac.currentTime) master.gain.setTargetAtTime(VOLUME[save.settings.volume], ac.currentTime, 0.02); else master.gain.value = VOLUME[save.settings.volume]; } }
+    /* 無音のあとに鳴る強い音は、半分の大きさから 0.16 秒かけて元の大きさにする（急に最大の音にしない）。
+     * sounding: 鳴っている音が終わる時刻、burst: 無音のあと最初に鳴り始めた時刻、eased: その場面で抑えたか */
+    let sounding = -1, burst = -1, eased = false;
+    function easeIn(vol, t, len) {
+      if (t > sounding + 0.2) { burst = t; eased = false; }
+      if (vol >= 0.45 && !eased && t <= burst + 0.05) {
+        eased = true;
+        bus.gain.cancelScheduledValues(t);
+        bus.gain.setValueAtTime(LINE * 0.5, t);
+        bus.gain.linearRampToValueAtTime(LINE, t + 0.16);
+      }
+      sounding = Math.max(sounding, t + len);
+    }
 
     /** 鳴っている音をすべて切り、無音にする */
     function silence() {
@@ -215,6 +263,7 @@
     }
     function env(vol, at, dur, attack) {
       const g = ac.createGain(), t = ac.currentTime + at;
+      easeIn(vol, t, dur);
       g.gain.setValueAtTime(0.0001, t);
       g.gain.linearRampToValueAtTime(vol, t + attack);
       g.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(dur, attack + 0.01));
@@ -256,13 +305,26 @@
 
     function ready(fn) {
       if (live()) { fn(); return; }
-      if (!ac || !save.settings.sound) return;
+      if (!ac || !save.settings.volume) return;
       const born = performance.now(), p = ac.resume();
       if (p) p.then(() => { if (live() && performance.now() - born < 400) fn(); }).catch(() => {});
     }
 
     const kit = {
-      unlock, silence, resume, suspend,
+      unlock, silence, resume, suspend, volume,
+      /** 音量を選んだときの見本 */
+      sample() { ready(voiced(() => { chord([7, 12, 19], 0.4, { type: 'triangle', vol: 0.24, gap: 0.07 }); tone(110, 0.3, { to: 60, vol: 0.4 }); })); },
+      /* 予告の音。青は小さな2音、緑は明るく上がる4音、赤は低い打撃と緊張した和音、虹は鐘の呼びかけ（ほかの場面では使わない） */
+      omen(k) {
+        if (k === 'blue') { tone(semi(12), 0.3, { vol: 0.13 }); tone(semi(19), 0.42, { vol: 0.11, at: 0.08 }); } else if (k === 'green') chord([7, 11, 14, 19], 0.34, { type: 'triangle', vol: 0.19, gap: 0.06 });
+        else if (k === 'red') {
+          for (const at of [0, 0.19]) { tone(118, 0.34, { to: 48, vol: 0.6, at }); noise(0.16, { type: 'lowpass', f: 1500, to: 200, vol: 0.3, at }); }
+          chord([0, 3, 6, 12], 0.75, { type: 'sawtooth', vol: 0.06, at: 0.2 }); tone(semi(18), 0.6, { type: 'triangle', to: semi(24), vol: 0.13, at: 0.22 });
+        } else {
+          [24, 31, 26, 36].forEach((n, i) => { tone(semi(n), 0.95, { vol: 0.15, at: i * 0.13, attack: 0.008 }); tone(semi(n) * 2.41, 0.4, { vol: 0.045, at: i * 0.13 }); });
+          chord([0, 7, 14, 19], 1.5, { type: 'triangle', vol: 0.11, attack: 0.35 }); noise(0.9, { type: 'highpass', f: 5200, vol: 0.05, attack: 0.5 });
+        }
+      },
       tick(slow) { noise(0.03, { type: 'highpass', f: 2600, vol: 0.22 + slow * 0.2 }); tone(1500, 0.035, { type: 'square', to: 700, vol: 0.07 + slow * 0.09 }); },
       // 最初のタップでは、音の有効化が終わるのを待ってから鳴らす
       start() { ready(voiced(() => { noise(0.7, { f: 300, to: 2600, q: 0.8, vol: 0.28, attack: 0.15 }); tone(150, 0.4, { type: 'triangle', to: 420, vol: 0.2 }); })); },
@@ -297,7 +359,7 @@
       count(u) { tone(900 + u * 900, 0.03, { type: 'square', vol: 0.04 }); },
       lose(p) { tone(233, 1.1, { type: 'sawtooth', to: 55, vol: 0.2 + p * 0.02 }); tone(247, 1.1, { type: 'sawtooth', to: 52, vol: 0.16 }); tone(60, 1.3, { to: 28, vol: 0.6 }); },
     };
-    for (const k of ['tick', 'chain', 'fanfare', 'shimmer', 'win', 'premium', 'coin', 'shield']) kit[k] = voiced(kit[k]);
+    for (const k of ['tick', 'chain', 'fanfare', 'shimmer', 'win', 'premium', 'coin', 'shield', 'omen']) kit[k] = voiced(kit[k]);
     return kit;
   })();
 
@@ -380,11 +442,12 @@
     function label(c, half) {
       const chord = (y) => 2 * y * Math.tan((Math.min(half, 60) * Math.PI) / 180);
       if (c.slim) {       // 細いマスが多い盤：縁に寄せて、横書きと外向きのうち大きく入るほうを使う
-        const tan = Math.tan((Math.min(half, 60) * Math.PI) / 180), k = 1.7 * tan, across = Math.min(40, (chord(140) * 0.84) / c.em), along = Math.min(36, (186 * k) / (1 + k * c.em));
-        const at = (size, y) => `y="${y}" font-size="${size}" fill="${c.ink}" stroke="${c.edge}" stroke-width="${Math.min(6, size * 0.2)}"`;
-        const in0 = across >= along ? 140 - across * 0.2 : 186 - c.em * along, s = Math.min(30, chord(in0 - 20) * 0.86) / 40, up = in0 - 5 - s * 23;      // 文字の内側の空き。狭すぎるマスには印を出さない
+        // 文字の見た目の高さ（数字は全角より低い）と縁取りの分だけを、内側の端の幅に収める。縁いっぱいまで外へ寄せて、できるだけ大きくする
+        const tan = Math.tan((Math.min(half, 60) * Math.PI) / 180), tall = /[^0-9+,×÷−]/.test(c.label) ? 1 : 0.82, across = Math.min(40, (chord(140) * 0.84) / c.em), along = Math.min(36, (2 * tan * 187) / (tall * 1.02 + 2 * tan * c.em), 138 / c.em);
+        const at = (size, y) => `y="${y}" font-size="${size}" fill="${c.ink}" stroke="${c.edge}" stroke-width="${Math.min(6, size * (half < 5 ? 0.15 : 0.2))}"`;
+        const in0 = across >= along ? 140 - across * 0.2 : 187 - c.em * along, s = Math.min(30, chord(in0 - 20) * 0.86) / 40, up = in0 - 8 - s * 23;      // 文字の内側の空き。狭すぎるマスには印を出さない
         const mark = c.guard && s > 0.16 && up > 48 ? `<path transform="translate(0 ${-up}) scale(${s}) translate(-20 -23)" d="${SHIELD_D}" fill="url(#cGuard)" stroke="#fff" stroke-width="4"/>` : '';
-        return (across >= along ? `<text ${at(across, -140)}>${c.label}</text>` : `<text transform="rotate(-90)" x="${186 - (c.em * along) / 2}" ${at(along, along * 0.36)}>${c.label}</text>`) + mark;
+        return (across >= along ? `<text ${at(across, -140)}>${c.label}</text>` : `<text transform="rotate(-90)" x="${187 - (c.em * along) / 2}" ${at(along, along * 0.36)}>${c.label}</text>`) + mark;
       }
       if (c.em) {       // 金額：横書きと、中心から外へ向かう向きの、大きく入るほうを使う
         const across = Math.min(36, (chord(136) * 0.84) / c.em), along = Math.min(34, chord(112) * 0.8, 112 / c.em);
@@ -398,6 +461,7 @@
         if (one >= 19) return `<text y="-148" ${attr(one)}>${c.label}</text>`;
       }
       if (k >= 0.66 && !c.lines) return `<text y="-134" ${attr(c.size * k)}>${c.label}</text>`;
+      if (/^×\d$/.test(c.label)) return label(Object.assign({}, c, { slim: true, em: 1.62 }), half);      // 細い「×2」「×0」は、縦に積まずに外向きへ寝かせて大きくする
       const size = Math.min(27, chord(118) * 0.92);
       return `<text ${attr(size)}>${t.map((ch, i) => `<tspan x="0" y="${-172 + size * 0.85 + i * size * 1.02}">${ch}</tspan>`).join('')}</text>`;
     }
@@ -408,18 +472,21 @@
         + label(c, half);
     }
     const geo = (i) => L.cellGeo(i, weights);
+    const COLORS = {
+      cStop: ['#04542b', '#0ea75c', '#2fd483'], cDouble: ['#a86100', '#f7b51d', '#ffe06a'], cKaku: ['#3a0a80', '#8f2fea', '#c783ff'], cZero: ['#1a2238', '#56627f', '#9aa7c6'],
+      cRev: ['#5c0410', '#d3152f', '#ff5367'], cLose: ['#07080e', '#23263a', '#4b5070'], cShield: ['#0b4f86', '#56b4f2', '#d3f0ff'], cHot: ['#6d0a00', '#f2480c', '#ffc42e'],
+    };
+    RATE_COLORS.forEach((c, i) => { COLORS[`cRate${i}`] = c; });
+    /** マスの色を、暗い地の上で読める明るさまで白に寄せる */
+    function bright(c) {
+      let v = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)), hex = c;
+      for (let i = 0; i < 20 && Skin.contrast(hex, '#080b18') < 7.5; i++) { v = v.map((x) => x + (255 - x) * 0.08); hex = `#${v.map((x) => Math.round(x).toString(16).padStart(2, '0')).join('')}`; }
+      return hex;
+    }
     const grad = (id, stops) => `<radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="196">${stops.map((s, i) => `<stop offset="${s[0]}" stop-color="${s[1]}"/>`).join('')}</radialGradient>`;
     const DEFS = '<defs>'
-      + grad('cStop', [[0.2, '#04542b'], [0.7, '#0ea75c'], [1, '#2fd483']])
-      + grad('cDouble', [[0.2, '#a86100'], [0.65, '#f7b51d'], [1, '#ffe06a']])
-      + grad('cKaku', [[0.2, '#3a0a80'], [0.7, '#8f2fea'], [1, '#c783ff']])
-      + grad('cZero', [[0.2, '#1a2238'], [0.7, '#56627f'], [1, '#9aa7c6']])
-      + grad('cRev', [[0.2, '#5c0410'], [0.7, '#d3152f'], [1, '#ff5367']])
-      + grad('cLose', [[0.2, '#07080e'], [0.7, '#23263a'], [1, '#4b5070']])
-      + grad('cShield', [[0.2, '#0b4f86'], [0.7, '#56b4f2'], [1, '#d3f0ff']])
-      + grad('cHot', [[0.2, '#6d0a00'], [0.65, '#f2480c'], [1, '#ffc42e']])
+      + Object.keys(COLORS).map((k) => grad(k, COLORS[k].map((c, i) => [[0.2, k === 'cDouble' || k === 'cHot' ? 0.65 : 0.7, 1][i], c]))).join('')
       + '<linearGradient id="cGuard" x2="0" y2="1"><stop stop-color="#8fd6ff"/><stop offset="1" stop-color="#1a78c9"/></linearGradient>'
-      + RATE_COLORS.map((c, i) => grad(`cRate${i}`, [[0.2, c[0]], [0.7, c[1]], [1, c[2]]])).join('')
       + '<linearGradient id="cSuper" gradientUnits="userSpaceOnUse" x1="-75" x2="75" y1="0" y2="0">'
       + ['#ff3b6b', '#ff9a2e', '#ffe23d', '#39d97c', '#35b6ff', '#8b62ff', '#f55be4'].map((c, i) => `<stop offset="${i / 6}" stop-color="${c}"/>`).join('')
       + '</linearGradient></defs>';
@@ -470,6 +537,10 @@
       grow(n) { if (cells.length < n) { const t = splitTo({ cells, w: weights }, n); mount('', t.cells, t.w); } },
       get rot() { return rot; },
       get cells() { return cells; },
+      /** 各マスの名前と、暗い地に書くときの色（虹色のマスは null） */
+      /** 札の背景。マスと同じ色にする */
+      paint: (fill) => (fill === 'cSuper' ? 'linear-gradient(90deg, #d6336c, #a8730c, #12824a, #1f66c8, #8a35c9)' : `linear-gradient(180deg, ${COLORS[fill][fill === 'cDouble' ? 2 : 1]}, ${COLORS[fill][fill === 'cDouble' ? 1 : 0]})`),
+      names: () => cells.map((c) => { const f = typeof c === 'object' ? c : cellOf(c); return { label: f.label, color: f.fill === 'cSuper' ? null : bright(COLORS[f.fill][2]) }; }),
       get weights() { return weights; },
       focus(i) {
         const g = geo(i);
@@ -494,6 +565,46 @@
       return `<circle cx="${Math.sin(a) * 187}" cy="${-Math.cos(a) * 187}" r="4.2"/>`;
     }).join('');
   });
+
+  /* ---- 回転中の予告と、止まる直前のマスの名前 ----
+   * どちらも見せるだけ。停止位置・回転の速さには触れない */
+  const omen = {
+    show(k) {
+      $('omenWord').textContent = OMEN.word[k];
+      document.body.dataset.omen = k;
+      SFX.omen(k); vibrate(OMEN.buzz[k]);
+      if (OMEN.word[k]) motion($('omenWord'), [{ transform: 'translateX(-50%) scale(2.1)', opacity: 0 }, { transform: 'translateX(-50%) scale(.94)', opacity: 1, offset: 0.7 }, { transform: 'translateX(-50%)' }], 300, 'ease-out');
+      $('live').textContent = `予告 ${OMEN.name[k]}${OMEN.word[k] ? ` ${OMEN.word[k]}` : ''}`;
+    },
+    clear() { delete document.body.dataset.omen; },
+  };
+  const call = {
+    /** 置き場所：縦画面は数字の段から針の先まで、横画面は数字の段 */
+    place() {
+      const el = $('call'), s = document.querySelector(`.hud.${view}-only .stats`).getBoundingClientRect(), a = $('app').getBoundingClientRect(), f = $('frame').getBoundingClientRect(), side = s.left >= f.right;
+      const low = side ? $('spin').getBoundingClientRect().top - 8 : f.top + f.height / 2 - f.width * 0.598;
+      this.w = s.width; this.h = Math.max(40, Math.min(side ? 110 : 120, low - s.top));
+      Object.assign(el.style, { left: `${s.left - a.left}px`, top: `${s.top - a.top}px`, width: `${this.w}px`, height: `${this.h}px` });
+    },
+    open(x) { this.on = true; this.place(); this.set(x); document.body.classList.add('calling'); },
+    set(x) {
+      if (!this.on) return;
+      this.now = x;
+      const el = $('call'), b = el.firstElementChild, em = [...x.label].reduce((n, c) => n + (/[0-9+]/.test(c) ? 0.64 : c === ',' ? 0.32 : /[A-Z]/.test(c) ? 0.76 : 1.02), 0);
+      b.innerHTML = `<span>${x.label}</span>`;
+      b.style.fontSize = `${Math.min((this.h - 12) * 0.82, (this.w - 44) / em).toFixed(1)}px`;
+      el.classList.toggle('many', !x.color);
+      b.style.setProperty('--c', x.color || '#fff');
+    },
+    /** 止まった：名前を一度大きくして、演出の文字と入れ替わる */
+    stop() {
+      if (!this.on) return;
+      motion($('call').firstElementChild, [{ transform: 'none' }, { transform: 'scale(1.16)', offset: 0.45 }, { transform: 'none' }], 280, 'ease-out');
+      let t = 0;
+      const wait = addTask((dt) => { t += dt * warp(); if (t >= 0.5 || !this.on) { tasks.delete(wait); this.close(); } });
+    },
+    close() { this.on = false; document.body.classList.remove('calling'); },
+  };
 
   /** 超確変の回る虹。256px の絵を拡大して回すので、大きな面を持たずに済む */
   function paintSuper() {
@@ -942,6 +1053,7 @@
     const g = save.game, s = save.settings, locked = L.inProgress(g), rate = view === 'rate', flip = view === 'flip';
     for (const [id, v] of [['tabChain', 'chain'], ['tabRate', 'rate'], ['tabFlip', 'flip']]) { $(id).setAttribute('aria-pressed', view === v); $(id).disabled = phase !== 'idle'; }
     slideTo($('tabChain').parentNode);
+    renderPresets();
     $('rateSettings').disabled = !!save.rate.pending;
     $('sTitle').textContent = rate ? '設定（レート決定）' : flip ? '設定（フリップ）' : '設定';
     $('hTitle').textContent = rate ? 'レートの履歴' : flip ? '収支と履歴' : '履歴と記録';
@@ -960,8 +1072,11 @@
     for (const b of $('kakuSeg').children) b.setAttribute('aria-pressed', (b.dataset.v === '1') === s.kakuhen);
     for (const b of $('varySeg').children) b.setAttribute('aria-pressed', (b.dataset.v === '1') === s.vary);
     slideTo($('limitSeg')); slideTo($('kakuSeg')); slideTo($('varySeg'));
-    for (const b of $('timingSeg').children) b.setAttribute('aria-pressed', b.dataset.v === s.timing);
-    slideTo($('timingSeg'));
+    for (const [id, v] of [['timingSeg', s.timing], ['omenSeg', s.omen], ['volumeSeg', String(s.volume)]]) {
+      for (const b of $(id).children) b.setAttribute('aria-pressed', b.dataset.v === v);
+      slideTo($(id));
+    }
+    $('omenNote').textContent = OMEN_NOTE[s.omen];
     renderTune(s);
     for (const i of document.querySelectorAll('[data-set]')) i.checked = s[i.dataset.set];
     if (DEBUG) renderDebug();
@@ -1155,7 +1270,7 @@
     $('flMode').hidden = !before;
     $('flNow').parentNode.hidden = before;      // 回す前は、払う人のモードの切り替えを出す
     fit($('flNow').parentNode);
-    $('flRepick').hidden = !before || step === 'winner';
+    $('flRepick').hidden = !before || !!step;
     if (on) setCalc($('flSub'), g, n > 1 ? '1人あたり　' : '');
     else { $('flSub').textContent = step === 'winner' ? '引き分けのときは回さず、フリップをやり直し' : step === 'payers' ? '参加して負けた人を選ぶ' : before ? '回したあとは、変更できません' : ''; fit($('flSub')); }
     const risk = L.flipRisk(g), guard = g.shield && risk > 0;
@@ -1275,7 +1390,7 @@
   const upDown = (n) => (n > 0 ? 'up' : n < 0 ? 'down' : '');
   function renderFlipHistory() {
     const F = save.flip, lock = L.flipOn(F.game);
-    $('flSums').innerHTML = F.people.map((x) => `<tr${x.out ? ' class="gone"' : ''}><th scope="row">${esc(x.name)}${x.out ? '（抜けた人）' : ''}</th><td class="${upDown(x.sum)}">${signed(x.sum)}</td></tr>`).join('');
+    $('flSums').innerHTML = F.people.map((x) => `<tr${x.out ? ' class="gone"' : ''}><th scope="row">${esc(x.name)}${x.out ? '（抜けた人）' : ''}</th><td>${x.top ? fmt(x.top) : '−'}</td><td class="${upDown(x.sum)}">${signed(x.sum)}</td></tr>`).join('');
     sizeTable($('flSums'));
     $('flSumAll').textContent = signed(F.people.reduce((a, x) => a + x.sum, 0));
     $('flUndo2').disabled = lock || !F.last;
@@ -1292,10 +1407,11 @@
     phase = 'result';
     $('flipResult').dataset.r = f.result;
     $('flTitle').textContent = f.result === 'max' ? `MAX　上限${g.limit}倍に到達` : f.result === 'stop' ? 'STOP　獲得予定で確定' : f.result === 'take' ? '受け取り' : f.result === 'lose' ? '没収　0点で終了' : `逆払い　${n < 2 ? '相手' : g.all ? '全員' : `${n}人`}に支払い`;
-    $('flWho').textContent = `回した人（${who}）の増減`;
-    $('flRows').innerHTML = f.rows.map(([id, name, d]) => { const x = F.people.find((y) => y.id === id), t = x ? x.sum : 0; return `<tr${id === g.winner ? ' class="who"' : ''}><th scope="row"><span class="tag${id === g.winner ? '">回' : ' pay">払'}</span>${esc(x ? x.name : name)}</th><td class="${upDown(d)}">${signed(d)}</td><td>${signed(t)}</td></tr>`; }).join('')
+    $('flWho').innerHTML = `回した人（${esc(who)}）の増減${f.run > 1 ? `<span class="badge n">${f.run}連勝</span>` : ''}`;
+    $('flRows').innerHTML = f.rows.map(([id, name, d]) => { const x = F.people.find((y) => y.id === id), t = x ? x.sum : 0; return `<tr${id === g.winner ? ' class="who"' : ''}><th scope="row"><span class="tag${id === g.winner ? '">回' : ' pay">払'}</span>${(f.tops || []).includes(id) ? '<span class="tag top" aria-label="最高獲得を更新">★<b>最高</b></span>' : ''}${esc(x ? x.name : name)}</th><td class="${upDown(d)}">${signed(d)}</td><td>${signed(t)}</td></tr>`; }).join('')
       // 選ばれなかった人と、収支が残っている抜けた人は「—」
       + F.people.filter((x) => (!x.out || x.sum !== 0) && !f.rows.some((r) => r[0] === x.id)).map((x) => `<tr class="${x.out ? 'gone' : 'off'}"><th scope="row"><span class="tag none">払</span>${esc(x.name)}</th><td>—</td><td>${signed(x.sum)}</td></tr>`).join('');
+    $('flTopNote').hidden = !(f.tops || []).length;
     $('flUndo').disabled = !F.last || F.last.id !== g.id;
     $('flipResult').hidden = false;
     sizeTable($('flRows'));
@@ -1417,7 +1533,7 @@
   function renderRecords() {
     const R = save.records, s = save.settings, a = L.analyze(s);
     setNum('recTotal', signed(R.total));
-    $('recBest').textContent = `${R.best}回`;
+    $('recBest').textContent = `${R.best}回`; setNum('recTop', R.top === null ? '−' : signed(R.top));
     setNum('recGames', `${fmt(R.games)}回`);
     setNum('recAvg', R.games ? signed(Math.round(R.sum / R.games)) : '—');
     setNum('recAll', R.all[0] ? signed(Math.round(R.all[1] / R.all[0])) : '—');
@@ -1432,6 +1548,23 @@
       || '<li class="empty">まだ履歴がありません。1ゲーム終わるとここに残ります。</li>';
   }
 
+  /** 止まったマスを順に並べる。「確変?!」から逆払い・×0 になったときは、分岐の前も書く。長いときは最後が見える位置から */
+  function showFlow(g) {
+    const box = $('resFlow'), f = g.finished, k = g.steps.slice(), wins = k.filter((x) => !/^(stop|zero|reverse)$/.test(x)).length;
+    const list = k.map((x) => (x === 'kakuhen' ? '確変' : cellOf(x).label)), cls = k.map((x) => x);
+    if (f.via && k.length) { list.splice(-1, 0, '確変?!'); cls.splice(-1, 0, 'kakuhen'); }
+    if (f.result === 'complete') { list.push('COMPLETE'); cls.push('super'); }
+    const cut = wins < g.chain;      // 更新前に途中まで遊んでいたゲームは、そこまでの流れが残っていない
+    box.hidden = !list.length;
+    box.firstElementChild.innerHTML = (cut ? '<li class="more">…</li>' : '') + list.map((t, i) => { const c = cellOf(cls[i]); return `<li><b style="color:${c.ink};background:${wheel.paint(c.fill)}">${esc(t)}</b></li>`; }).join('');
+    const long = box.scrollWidth > box.clientWidth + 1;
+    if (long) box.tabIndex = 0; else box.removeAttribute('tabindex');
+    box.setAttribute('aria-label', `今回の流れ ${list.join('、')}`);
+    flowEnd();
+  }
+  function flowEnd() { const b = $('resFlow'); b.scrollLeft = b.scrollWidth; flowEdge(); }
+  function flowEdge() { const b = $('resFlow'); b.classList.toggle('l', b.scrollLeft > 2); b.classList.toggle('r', b.scrollLeft < b.scrollWidth - b.clientWidth - 2); }
+
   function showResult() {
     const g = save.game, f = g.finished, W = g.bonus || 0, all = totalOf(f), lost = W > 0 && g.hold === 'bet' && !!LOST_TOO[f.result], kept = W > 0 && !lost && !!LOST_TOO[f.result];
     phase = 'result';
@@ -1442,13 +1575,15 @@
     $('resSplit').hidden = !W;
     $('resTotalName').textContent = W ? '合計ポイント' : '合計';
     $('resRewardName').textContent = lost ? (f.result === 'zero' ? `報酬（${fmt(W)}を失った）` : '報酬（失った）') : 'ルーレット前の報酬';
-    $('resMult').textContent = f.result === 'zero' ? '×0' : `×${fmt(g.mult)}`;
     $('resChain').textContent = `${g.chain}回`;
-    $('resBadges').innerHTML = (f.newBest ? '<span class="badge n">最高連チャン更新</span>' : '') + badges(g.hadKakuhen, g.hadSuper);
+    $('resBest').hidden = !(f.newBest || f.newTop);
+    $('resBest').lastElementChild.textContent = [f.newTop && '最高点', f.newBest && '最高連チャン'].filter(Boolean).join('・');
     $('result').hidden = false;
     fit($('resTitle'));
+    showFlow(g);
     if (W) { setNum('resReward', signed(f.reward)); setNum('resRoulette', signed(f.delta)); setNum('resSum', signed(all)); }
     setNum('resDelta', signed(all));      // 幅を測るため、表示してから入れる
+    setNum('resMult', f.result === 'zero' ? '×0' : `×${fmt(g.mult)}`);
     countNum('resTotal', save.records.total - all, save.records.total);
     $('live').textContent = `${endName(f.result, W, g.hold)} ${W ? `合計 ${signed(all)}ポイント。報酬 ${signed(f.reward)}、ルーレット ${signed(f.delta)}` : `${signed(f.delta)}ポイント`}`;
     readyAt = performance.now() + 350;    // スキップの連打で誤って次へ進まないように
@@ -1552,6 +1687,7 @@
     return new Promise((done) => {
       const cues = [], spans = [];
       pace = BIG.includes(name) ? FAST.big : FAST.show;
+      setSlow(save.settings.climax && isClimax(name, c));
       let t = lead || 0, over = false;
       let hold = null;       // タップを待つ所。sec で時間を止めて fn を毎回呼ぶ。タップするか fn が true を返すと、続きが流れる
       const safe = (fn, a) => { try { fn(a); } catch (e) { console.error(`演出 ${name}`, e); } };
@@ -1568,7 +1704,7 @@
       safe(() => { total = EFFECTS[name](c, at, during, (sec, fn, o) => { hold = Object.assign({ sec, fn, held: 0, label: 'タップで止める', guard: 250 }, o); }, more) || 0; });
 
       const task = addTask((dt) => {
-        const step = dt * (fast ? pace : save.settings.short ? SHORT_RATE : 1);      // 速さは毎コマ読む
+        const step = dt * (fast && !slow ? pace : save.settings.short ? SHORT_RATE : 1);      // 速さは毎コマ読む
         t += step;
         if (hold && t >= hold.sec) {
           t = hold.sec;
@@ -1599,12 +1735,14 @@
         over = true;
         tasks.delete(task);
         active = null;
+        setSlow(false);
+        call.close();
         $('skip').hidden = true;
         document.body.classList.remove('fx-on');
         FX.also(null);
         stage = null;
         unlabel();
-        text.clear();
+        if (name !== 'branch' || skipped || !link) text.clear();      // ひびが入った画面は、次の演出が始まるまで残す
         if (name !== 'branch' || skipped) dim('#000', 0, skipped ? 0 : 0.2);      // 分岐のあとは、暗いまま結果の演出へつなぐ
         freeze(false);
         if (skipped) { SFX.silence(); FX.clear(); link = null; }
@@ -1704,18 +1842,21 @@
     layer.append(d);
     return d;
   }
-  /** 獲得予定の大きな段階（10倍・30倍・50倍）を超えた瞬間の盛り上げ */
-  function levelUp(c, at, T) {
-    const v = L.flipLevel(c.after.P);
-    if (v <= L.flipLevel(c.before.P)) return 0;
+  /* 演出の強さ。0 弱（1.0秒まで。閃光と揺れなし）、1 中（1.6秒まで）、2 強（2.8秒まで。始まる前に HUSH 秒の静止と無音） */
+  const HUSH = 0.3;
+  const hush = (at, c) => { at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); }); at(HUSH, () => freeze(false)); };
+  /** 獲得予定の大きな段階（10倍・30倍・50倍）を超えた瞬間の盛り上げ。計算の注記も、ここでまとめて1回だけ出す */
+  function levelUp(c, at, T, power) {
+    const v = L.flipLevel(c.after.P), e = flipEdge(c);
+    if (v <= L.flipLevel(c.before.P)) { if (e) at(T, () => text.info(e)); return; }
     at(T, () => {
       const x = FX.W / 2, y = FX.H / 2, cols = [TINT.gold, TINT.fire, TINT.thunder, TINT.rainbow][v];
       document.body.dataset.theme = FLIP_THEME[v];
-      FX.flash(cols[0], 0.3 + v * 0.1, 0.45); FX.shake(5 + v * 4); FX.rays(x, y, cols, 1.2, 0.14 + v * 0.03); FX.ring(x, y, cols[0], 420 + v * 90, 0.8, 24);
-      FX.confetti(30 + v * 30, cols); SFX.fanfare(v * 3); (v === 1 ? SFX.fire : v === 2 ? SFX.thunder : SFX.shimmer)(); vibrate([50, 30, 50, 30, 60 + v * 50]);
-      text.info(`${L.CONFIG.flip.levels[v - 1]}倍突破!`);
+      if (power) { FX.flash(cols[0], 0.3 + v * 0.1, 0.45); FX.shake(5 + v * 4); FX.rays(x, y, cols, 1.2, 0.14 + v * 0.03); }
+      FX.ring(x, y, cols[0], 420 + v * 90, 0.8, 24); FX.confetti(30 + v * 30, cols);
+      SFX.fanfare(v * 3); if (power) (v === 1 ? SFX.fire : v === 2 ? SFX.thunder : SFX.shimmer)(); vibrate(power ? [50, 30, 50, 30, 60 + v * 50] : 60);
+      text.info(`${L.CONFIG.flip.levels[v - 1]}倍突破!`, e ? [e] : []);
     });
-    return 0.75;
   }
   const flipEdge = (c) => ({ low: '1倍より下にはならない', up: '端数は切り上げ', high: `上限${c.after.limit}倍` }[c.step && c.step.edge]);
 
@@ -2172,12 +2313,14 @@
   const EFFECTS = {
     /* ---- フリップ：＋。硬貨が1枚ずつ積み上がり、数字が増える ---- */
     flAdd(c, at, during) {
-      const base = c.before.base, from = c.before.P * base, to = c.after.P * base, k = L.flipCell(c.cell, c.before.shield), add = Math.min(9, 2 + Math.round(Math.sqrt(c.after.P - c.before.P) * 1.5)), n1 = Math.max(add, coinsOf(c.after.P)), n0 = from ? Math.min(coinsOf(c.before.P), n1 - add) : 0, T = 0.28, len = 0.3 + (n1 - n0) * 0.06;
+      const base = c.before.base, from = c.before.P * base, to = c.after.P * base, k = L.flipCell(c.cell, c.before.shield), add = Math.min(9, 2 + Math.round(Math.sqrt(c.after.P - c.before.P) * 1.5)), n1 = Math.max(add, coinsOf(c.after.P)), n0 = from ? Math.min(coinsOf(c.before.P), n1 - add) : 0;
+      const plus = Number(k.slice(1)), power = plus >= 5 ? 2 : plus >= 3 ? 1 : 0, T = [0.12, 0.2, HUSH][power], len = Math.min([0.34, 0.6, 0.9][power], 0.3 + (n1 - n0) * 0.06), x0 = FX.W / 2, y0 = FX.H / 2;
       const op = !from ? 'スタート' : k !== c.cell ? `盾 → ${flipText(k, base)}` : flipText(k, base);
       let title, pile;
-      at(0, () => wheel.focus(c.index));
+      if (power === 2) hush(at, c); else at(0, () => wheel.focus(c.index));
       at(T, () => {
-        wheel.unfocus(); dim(TINT.dimFlip, 0.74, 0.15); vibrate(30);
+        wheel.unfocus(); dim(TINT.dimFlip, 0.74, 0.15); vibrate(power === 2 ? [50, 30, 80] : 30);
+        if (power === 2) { FX.flash(TINT.gold[0], 0.45, 0.4); FX.shake(8); SFX.impact(0.7); SFX.chain(3); FX.ring(x0, y0, TINT.gold[0], 480, 0.75, 26); }
         title = text.title([op, fmt(to)], 'c-gold', [fitSize(op, 13), fitSize(fmt(to), 32)]);
         keepSize(title, 1, fmt(from));
         title.children[0].className = 't-line c-green';
@@ -2195,16 +2338,20 @@
         });
       }
       const end = T + 0.24 + len;
-      at(end, () => { FX.burst({ x: FX.W / 2, y: FX.H / 2 + 30 * pile.u, n: 36 + (n1 - n0) * 8, speed: 380, colors: TINT.gold, life: 0.8, size: 12, dir: -1.57, spread: 1.3 }); const e = flipEdge(c); if (e) text.info(e); });
-      return end + 0.6 + levelUp(c, at, end + 0.1);
+      at(end, () => {
+        FX.burst({ x: x0, y: y0 + 30 * pile.u, n: [20, 36, 60][power] + (n1 - n0) * 8, speed: 380 + power * 90, colors: TINT.gold, life: 0.8, size: 12, dir: -1.57, spread: 1.3 });
+        if (power === 2) { FX.shake(10); SFX.impact(0.6); SFX.fanfare(2); FX.rays(x0, y0, TINT.gold, 1.3, 0.2); FX.confetti(60, TINT.gold); vibrate([60, 30, 110]); }
+      });
+      levelUp(c, at, power === 2 ? end + 0.1 : T + 0.25, power);
+      return [0.97, Math.min(1.57, end + 0.55), Math.min(2.77, end + 1)][power];
     },
 
     /* ---- フリップ：×。今の数字と倍率がぶつかり、大きな数字になって飛び出す。倍率が高いほど強い ---- */
     flMul(c, at, during) {
-      const base = c.before.base, from = fmt(c.before.P * base), to = fmt(c.after.P * base), by = flipText(c.cell, base), p = by === '×2' ? 0 : by === '×3' ? 1 : 2, T = 0.28, HIT = T + 0.62;
+      const base = c.before.base, from = fmt(c.before.P * base), to = fmt(c.after.P * base), by = flipText(c.cell, base), p = by === '×2' ? 0 : by === '×3' ? 1 : 2, T = p ? HUSH : 0.14, HIT = T + (p ? 0.55 : 0.42);
       const cols = [TINT.gold, TINT.fire, TINT.rainbow][p], cls = ['c-gold', 'c-red', 'c-super'][p], x = FX.W / 2, y = FX.H / 2;
       let a, b, u0;
-      at(0, () => wheel.focus(c.index));
+      if (p) hush(at, c); else at(0, () => wheel.focus(c.index));
       at(T, () => {
         wheel.unfocus(); dim(p === 2 ? TINT.dimSuper : TINT.dimGold2, 0.78 + p * 0.06, 0.15); SFX.riser(HIT - T);
         document.body.classList.add('fx-title');
@@ -2225,15 +2372,15 @@
         if (p === 2) { SFX.fanfare(5); SFX.shimmer(); FX.confetti(110, TINT.rainbow); for (const q of [0.15, 0.85]) FX.bolt(FX.W * q, 0, x, y, TINT.bolt3); }
         const t = text.title([`${from} ${by}`, to], cls, [fitSize(`${from} ${by}`, 10), fitSize(to, 34 + p * 4)]);
         t.children[0].className = 't-line c-gold';
-        const e = flipEdge(c); if (e) text.info(e);
       });
       if (p) at(HIT + 0.32, () => { FX.shake(5 + p * 4); SFX.impact(0.45); FX.burst({ x, y, n: 60 * p, speed: 480, colors: cols, life: 1, size: 13 }); });
-      return HIT + 1.05 + p * 0.4 + levelUp(c, at, HIT + 0.5);
+      levelUp(c, at, HIT + (p ? 0.5 : 0.3), p ? 2 : 1);
+      return [1.57, 2.4, 2.77][p];
     },
 
     /* ---- フリップ：−、÷2。積んだ硬貨が崩れて減る ---- */
     flDown(c, at, during) {
-      const base = c.before.base, from = c.before.P * base, to = c.after.P * base, n0 = Math.max(from === to ? 2 : 4, coinsOf(c.before.P)), n1 = from === to ? n0 : Math.min(coinsOf(c.after.P), n0 - 3), T = 0.28, D = T + 0.28;
+      const base = c.before.base, from = c.before.P * base, to = c.after.P * base, n0 = Math.max(from === to ? 2 : 4, coinsOf(c.before.P)), n1 = from === to ? n0 : Math.min(coinsOf(c.after.P), n0 - 3), T = 0.1, D = T + 0.14;
       let title, pile, fall;
       at(0, () => wheel.focus(c.index));
       at(T, () => {
@@ -2244,21 +2391,21 @@
         pile = coinPile(n0);
         fall = pile.list.slice(n1).map((x, i) => ({ x, vx: (Math.sign(x.x) || (i % 2 ? 1 : -1)) * rnd(14, 42), vy: -rnd(8, 34), w: rnd(-420, 420) }));
       });
-      at(D, () => { SFX.down(); FX.shake(from === to ? 3 : 7); vibrate([40, 30, 40]); title.children[1].className = 't-line c-gray'; title.children[1].style.animation = 'none'; for (let i = 0; i < Math.min(5, n0 - n1); i++) SFX.coin(i); });
-      during(D, 0.62, (u) => {
-        const t = u * 0.62;
+      at(D, () => { SFX.down(); vibrate(30); title.children[1].className = 't-line c-gray'; title.children[1].style.animation = 'none'; for (let i = 0; i < Math.min(5, n0 - n1); i++) SFX.coin(i); });
+      during(D, 0.5, (u) => {
+        const t = u * 0.5;
         for (const k of fall) k.x.set(reduced.matches ? 0 : k.vx * t * pile.u, reduced.matches ? 0 : (k.vy * t + 150 * t * t) * pile.u, reduced.matches ? 0 : k.w * t, 1 - u * u);
         setLine(title, 1, fmt(Math.round(to + (from - to) * Math.pow(1 - u, 2))));
       });
-      at(D + 0.5, () => { const e = flipEdge(c); if (e) text.info(e); });
-      return D + (flipEdge(c) ? 1.5 : 1.15);
+      at(D + 0.05, () => { const e = flipEdge(c); if (e) text.info(e); });
+      return 0.97;
     },
 
     /* ---- フリップ：盾の獲得。金の盾が数字の前に現れ、数字の上で構える ---- */
     flShield(c, at, during) {
-      const T = 0.3, x = FX.W / 2, y = FX.H / 2;
+      const T = HUSH, x = FX.W / 2, y = FX.H / 2;
       let el;
-      at(0, () => wheel.focus(c.index));
+      hush(at, c);
       at(T, () => { wheel.unfocus(); dim(TINT.dimShield, 0.78, 0.15); text.title([fmt(c.after.P * c.after.base)], 'c-gold', [fitSize(fmt(c.after.P * c.after.base), 30)]); });
       at(T + 0.25, () => {
         el = shieldEl(); SFX.shield(); SFX.impact(0.45); vibrate([40, 40, 110]); FX.flash(TINT.haloGold, 0.5, 0.45); FX.shake(7);
@@ -2272,18 +2419,17 @@
 
     /* ---- フリップ：盾の発動。没収・逆払いを受け止めて砕け、数字は残る ---- */
     flGuard(c, at, during) {
-      const rev = c.cell === 'reverse', x = FX.W / 2, y = FX.H / 2, cols = rev ? RED : ['#9a8cff', '#5b4fd0', '#cfd8ea'], HIT = 1.2, v = fmt(c.after.P * c.after.base);
+      const rev = c.cell === 'reverse', x = FX.W / 2, y = FX.H / 2, cols = rev ? RED : ['#9a8cff', '#5b4fd0', '#cfd8ea'], HIT = 0.4, v = fmt(c.after.P * c.after.base);
       let el, title, move = () => {};
-      at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
-      at(0.45, () => { FX.calm(true); dim(rev ? '#3a0009' : '#000', 0.9, 0.3); SFX.heart(1); vibrate(50); });
-      at(0.72, () => { freeze(false); wheel.unfocus(); title = text.title([v], 'c-gold', [fitSize(v, 30)]); el = shieldEl(); SFX.shield(); });
-      during(0.72, 0.22, (u) => { el.style.opacity = Math.min(1, u * 2); el.style.transform = `translate(-50%, -50%) scale(${1.5 - 0.5 * u})`; });
+      at(0, () => wheel.focus(c.index));
+      at(0.1, () => { FX.calm(true); dim(rev ? '#3a0009' : '#000', 0.9, 0.12); wheel.unfocus(); title = text.title([v], 'c-gold', [fitSize(v, 30)]); el = shieldEl(); SFX.shield(); });
+      during(0.1, 0.18, (u) => { el.style.opacity = Math.min(1, u * 2); el.style.transform = `translate(-50%, -50%) scale(${1.5 - 0.5 * u})`; });
       at(HIT, () => {
         SFX.guard(); SFX.impact(1); FX.flash(rev ? '#ff2a44' : '#b9b0ff', 0.7, 0.45); FX.shake(18); vibrate([90, 40, 160]);
         FX.ring(x, y, cols[0], 520, 0.7, 34); FX.burst({ x, y, n: 150, speed: 680, colors: cols, life: 1, size: 15 });
       });
-      during(HIT, 0.4, (u) => { if (!reduced.matches) el.style.transform = `translate(calc(-50% + ${Math.sin(u * 40) * (1 - u) * 9}px), -50%) scale(${1 + 0.1 * Math.sin(u * 3.14)})`; });
-      at(HIT + 0.4, () => {
+      during(HIT, 0.26, (u) => { if (!reduced.matches) el.style.transform = `translate(calc(-50% + ${Math.sin(u * 26) * (1 - u) * 9}px), -50%) scale(${1 + 0.1 * Math.sin(u * 3.14)})`; });
+      at(HIT + 0.27, () => {
         SFX.shatter(); SFX.crack(); FX.calm(false); move = breakEl(el, 4, 4);
         FX.burst({ x, y, n: 110, speed: 520, colors: TINT.gold, life: 1, size: 13, g: 420 });
         title.remove();
@@ -2291,8 +2437,8 @@
         SFX.win(2); text.info('獲得予定はそのまま', ['盾は消えた']);
         renderFlip(c.after);
       });
-      during(HIT + 0.41, 0.75, (u) => move(u, 0.75));
-      return HIT + 1.95;
+      during(HIT + 0.28, 0.75, (u) => move(u, 0.75));
+      return 1.57;
     },
 
     /* ---- フリップ：激アツ。確変突入を短くした流れで、盤が激アツ盤に裏返る ---- */
@@ -2315,7 +2461,7 @@
       at(T + 0.66, () => { SFX.flip(0); motion($('frame'), [{ transform: 'none' }, { transform: 'scale(.02, 1.06)', offset: 0.75 }, { transform: 'scale(.02, 1.06)' }], 280, 'ease-in'); });
       at(T + 0.87, () => { wheel.showFlip(c.after); SFX.flip(7); SFX.impact(0.5); motion($('frame'), [{ transform: 'scale(.02, 1.06)' }, { transform: 'scale(1.05)', offset: 0.7 }, { transform: 'none' }], 330, 'ease-out'); FX.ring(o.x, o.y, TINT.shardHot, 420, 0.6, 22); });
       at(T + 1.1, () => { SFX.chain(5); text.info('必ず1回回す', ['負けるマスなし', ...(c.after.shield ? ['盾は持ち越し'] : [])]); });
-      return T + 2;
+      return T + 1.97;
     },
 
     /* ---- フリップ：没収。無音のあと、数字が砕けて0になる ---- */
@@ -2390,13 +2536,13 @@
       return T + (top ? 2.6 : 1.9);
     },
 
-    /* ---- 連チャン突入（3秒）：静寂 → 暗転と低音 → 閃光 → 巨大文字 → 倍率 ---- */
+    /* ---- 連チャン突入（2.2秒）：静寂 → 暗転と低音 → 閃光 → 巨大文字 → 倍率 ---- */
     chainEntry(c, at) {
       const o = wheel.center();
       let title;
       at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
-      at(0.55, () => { dim('#000', 0.93, 0.75); SFX.riser(0.9); FX.orb(o.x, o.y, [TINT.emberGold, TINT.emberLow], 20, o.r * 0.9, 0.95, 0.5); });
-      at(1.45, () => {
+      at(0.3, () => { dim('#000', 0.93, 0.45); SFX.riser(0.55); FX.orb(o.x, o.y, [TINT.emberGold, TINT.emberLow], 20, o.r * 0.9, 0.55, 0.5); });
+      at(0.85, () => {
         dim(TINT.dimGold, 0.62, 0.15); freeze(false); wheel.unfocus();
         FX.flash(TINT.flashGold, 0.95, 0.5); FX.shake(17); vibrate([90, 40, 180]);
         SFX.impact(1); SFX.fanfare(0);
@@ -2405,13 +2551,13 @@
         FX.burst({ x: o.x, y: o.y, n: 190, speed: 760, colors: TINT.gold, life: 1.6, size: 17 });
         title = text.title(['連チャン', '突入'], 'c-gold', [22.5, 38]);
       });
-      at(1.75, () => FX.confetti(60, TINT.gold));
-      at(2.3, () => {
+      at(1.1, () => FX.confetti(60, TINT.gold));
+      at(1.5, () => {
         text.up(title); dim(TINT.dimGold, 0.2, 0.25);
         renderHud(c.after); SFX.chain(1); text.info(multChange(c));
         FX.burst({ x: o.x, y: FX.H * 0.86, n: 50, speed: 380, colors: TINT.gold, life: 0.9, size: 13, dir: -1.57, spread: 1.2 });
       });
-      return 3.15;
+      return 2.17;
     },
 
     /* ----「確変?!」：静止 → 青い巨大文字 → 緑・赤へ昇格 → 盤面 → タップ → 発表 ---- */
@@ -2439,7 +2585,7 @@
         at(t, () => {
           const q = o(), m = FX.mesh(q.x, q.y, 13);
           document.body.classList.add('fx-crack');      // ひびを、演出の画面より手前に出す
-          link = { o: q, m, off: FX.cracks(m, hit ? '#ff1f3d' : TINT.crackKaku, 0.4, 0.3), fill: fillOf(show) };
+          link = { o: q, m, off: FX.cracks(m, hit ? '#ff1f3d' : TINT.crackKaku, 0.4, 0.9), fill: fillOf(show) };
           SFX.crack(); FX.shake(6); vibrate(40);
         });
         at(t + 0.2, () => { SFX.crack(); SFX.crack(); FX.shake(9); vibrate(40); });
@@ -2490,15 +2636,15 @@
       return Infinity;
     },
 
-    /* ---- 確変突入（3.2秒）：脈打つ紫 → ひび → 粉砕 → 裏返り ---- */
+    /* ---- 確変突入（2.5〜2.8秒）：脈打つ紫 → ひび → 粉砕 → 裏返り ---- */
     kakuhenEntry(c, at, during) {
-      const k = c.link, o = k ? k.o : wheel.center(), m = k ? k.m : FX.mesh(o.x, o.y, 13), T = k ? 0 : 1.15;      // k: 分岐の演出で入ったひびを、そのまま割る
+      const k = c.link, o = k ? k.o : wheel.center(), m = k ? k.m : FX.mesh(o.x, o.y, 13), T = k ? HUSH : 0.6;      // k: 分岐の演出で入ったひびを、画面ごと HUSH 秒止めてから割る
       let title, off = () => {};
-      if (!k) at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
-      if (!k) at(0.5, () => { dim(TINT.dimKaku2, 0.72, 0.5); off = FX.cracks(m, TINT.crackKaku, 0.6, 0.4); SFX.crack(); vibrate(30); });
-      if (!k) at(0.72, () => { SFX.crack(); vibrate(30); });
-      if (!k) at(0.94, () => { SFX.crack(); SFX.crack(); vibrate(40); });
+      if (k) at(0, () => SFX.silence()); else at(0, () => { SFX.silence(); freeze(true); wheel.focus(c.index); });
+      if (!k) at(0.3, () => { dim(TINT.dimKaku2, 0.72, 0.25); off = FX.cracks(m, TINT.crackKaku, 0.28, 0.4); SFX.crack(); vibrate(30); });
+      if (!k) at(0.46, () => { SFX.crack(); SFX.crack(); vibrate(40); });
       at(T, () => {
+        if (k) text.clear();
         off(); freeze(false); wheel.unfocus(); dim(TINT.dimKaku, 0.5, 0);
         if (k) breakLink(k, TINT.shardKaku, 520); else { SFX.shatter(); FX.fling(m.polys, o.x, o.y, TINT.plateKaku, TINT.shardKaku, 520, 1.15); }
         FX.flash(TINT.flashKaku, 0.9, 0.5); FX.shake(18); vibrate([60, 30, 60, 30, 200]);
@@ -2511,7 +2657,7 @@
       at(T + 0.65, () => { text.up(title); dim(TINT.dimKaku, 0, 0.25); FX.calm(false); });
       flipWheel(during, T + 0.7, c.after, 0.065, c.index);
       at(T + 1.3, () => { renderHud(c.after); SFX.chain(c.after.chain + 2); text.info(multChange(c), [rateText(c.after), `残り${c.after.left}回`]); });
-      return T + 2.2;
+      return T + 2.17;
     },
 
     /* ---- 超確変突入（4.2秒）：完全な闇 → 心音 → 虹 → 赤マス粉砕 ---- */
@@ -2543,23 +2689,32 @@
       return 4.35;
     },
 
-    /* ---- 連チャン継続（1.1〜1.5秒） ---- */
+    /* ---- 連チャン継続（×2 は1.1〜1.5秒、×3以上は静止してから大きく見せて2.3〜2.7秒） ---- */
     chain(c, at) {
       const g = c.after, n = g.chain, o = wheel.center(), th = L.themeOf(n);
-      const label = `${n}連チャン`, sub = `×${fmt(g.mult)}`, v = c.views.chain, sizes = [19.5, fitSize(sub, 36)];
-      at(0, () => { wheel.focus(c.index); });
-      at(0.12, () => { wheel.unfocus(); renderHud(v); SFX.chain(n); });
+      const label = `${n}連チャン`, sub = `×${fmt(g.mult)}`, v = c.views.chain, sizes = [19.5, fitSize(sub, 36)], by = L.multOf(c.cell), big = by >= 3, H = big ? HUSH : 0.12, more = big ? 1.1 : 0;
+      if (big) {
+        hush(at, c);
+        const cols = by >= 5 ? TINT.rainbow : TINT.fire;
+        at(H, () => {
+          FX.flash(cols[0], 0.7, 0.45); FX.shake(13); SFX.impact(1); SFX.fanfare(n); vibrate([70, 30, 70, 30, 180]);
+          FX.rays(o.x, o.y, cols, 1.9, 0.26); FX.ring(o.x, o.y, cols[0], 620, 0.85, 36);
+          text.info(`×${by}!`, [multChange(c)]);
+        });
+        at(H + 0.4, () => { FX.confetti(by >= 5 ? 130 : 80, cols); SFX.impact(0.5); FX.shake(7); if (by >= 5) SFX.shimmer(); });
+      } else at(0, () => { wheel.focus(c.index); });
+      at(H, () => { wheel.unfocus(); renderHud(v); SFX.chain(n); });
       if (th === 'fire') {
-        at(0.12, () => {
+        at(H, () => {
           dim(TINT.dimHot, 0.45, 0.12); SFX.fire(); SFX.impact(0.6); FX.shake(8); vibrate([40, 30, 70]);
           FX.flash(TINT.flashFire, 0.45, 0.35);
           FX.ring(o.x, o.y, TINT.flashFire, 420, 0.6, 30);
           text.title([label, sub], 'c-fire', sizes);
         });
-        for (let i = 0; i < 6; i++) at(0.12 + i * 0.1, () => {
+        for (let i = 0; i < 6; i++) at(H + i * 0.1, () => {
           for (let k = 0; k < 7; k++) FX.burst({ x: ((k + Math.random()) / 7) * FX.W, y: FX.H + 10, n: 4, speed: 760, colors: TINT.fire, life: 0.95, size: 60, g: -160, dir: -1.57, spread: 0.3 });
         });
-        return 1.35;
+        return 1.35 + more;
       }
       if (th === 'thunder') {
         const strike = (p) => {
@@ -2568,26 +2723,26 @@
           FX.bolt(FX.W - x, -10, FX.W - x + rnd(-60, 60), FX.H, TINT.bolt);
           FX.flash(TINT.flashBolt, 0.6 * p, 0.3); FX.shake(17 * p); SFX.thunder(); vibrate([80, 30, 40]);
         };
-        at(0.12, () => { dim(TINT.dimBolt, 0.6, 0.08); strike(1); text.title([label, sub], 'c-thunder', sizes); FX.burst({ x: o.x, y: o.y, n: 110, speed: 800, colors: TINT.thunder, life: 0.8, size: 13 }); });
-        at(0.62, () => strike(0.8));
-        return 1.4;
+        at(H, () => { dim(TINT.dimBolt, 0.6, 0.08); strike(1); text.title([label, sub], 'c-thunder', sizes); FX.burst({ x: o.x, y: o.y, n: 110, speed: 800, colors: TINT.thunder, life: 0.8, size: 13 }); });
+        at(H + 0.5, () => strike(0.8));
+        return 1.4 + more;
       }
       if (th === 'kiwami') {
-        at(0.12, () => {
+        at(H, () => {
           dim(TINT.dimPlat, 0.6, 0.08); FX.flash(TINT.flashPlat, 0.9, 0.45); FX.shake(16); SFX.impact(1); SFX.shimmer(); vibrate([60, 30, 60, 30, 140]);
           text.cutin(); text.title([label, sub], 'c-kiwami', sizes);
           FX.rays(o.x, o.y, TINT.plat, 1.4, 0.3); FX.ring(o.x, o.y, '#fff', 620, 0.8, 40);
           FX.burst({ x: o.x, y: o.y, n: 300, speed: 900, colors: TINT.plat, life: 1.4, size: 18 });
         });
-        at(0.5, () => FX.confetti(70, TINT.plat));
-        return 1.5;
+        at(H + 0.38, () => FX.confetti(70, TINT.plat));
+        return 1.5 + more;
       }
-      at(0.12, () => {
+      at(H, () => {
         dim(TINT.dimGold, 0.4, 0.1); FX.ring(o.x, o.y, TINT.gold[0], 380, 0.6, 24); FX.shake(5); vibrate([35, 25, 50]);
         FX.burst({ x: o.x, y: o.y, n: 130, speed: 640, colors: TINT.gold, life: 1.1, size: 15 });
         text.title([label, sub], 'c-gold', sizes);
       });
-      return 1.15;
+      return 1.15 + more;
     },
 
     /* ---- 確変の最終スピン前 ---- */
@@ -2716,7 +2871,7 @@
 
   /** 1スピン分の演出を順に再生する */
   /** 分岐の直後は、静止して暗くなるまでの前置きを省く（秒） */
-  const AFTER_BRANCH = { zero: 0.45, complete: 0.4, kakuhenEntry: 0.45, reverse: 0.5 };      // 確変と逆払いは、ふつうはひび（link）から直接始まる。ここの値は、分岐をスキップしたとき
+  const AFTER_BRANCH = { zero: 0.45, complete: 0.4, kakuhenEntry: 0.3, reverse: 0.5 };      // 確変と逆払いは、ふつうはひび（link）から直接始まる。ここの値は、分岐をスキップしたとき
   async function playAll(outcome, afterBranch) {
     const c = Object.assign({ views: {}, link: afterBranch ? link : null }, outcome);
     // 確変終了の直前までは、まだ確変の盤面・背景のまま見せる
@@ -2726,6 +2881,7 @@
     } else c.views.chain = outcome.after;
     let lead = (afterBranch && AFTER_BRANCH[outcome.effects[0]]) || 0;
     if (c.link && /kakuhenEntry|reverse/.test(outcome.effects[0])) lead = 0;
+    if (c.link && outcome.effects[0] !== 'kakuhenEntry') text.clear();
     for (const name of outcome.effects) { await play(name, c, lead); lead = 0; }
     link = null;
   }
@@ -2752,7 +2908,7 @@
     }
     if (save.game.finished || save.game.pending) return;
     // 抽選と保存を先に済ませてから回す
-    save = L.beginSpin(save, takeForced());
+    save = L.beginSpin(save, takeForced(), takeOmen());
     persist();
     runSpin();
   }
@@ -2786,7 +2942,7 @@
   function spinFlip() {
     if (phase !== 'idle' || modalOpen() || performance.now() < readyAt || !sameFlip()) return;
     stopAuto();
-    const next = L.beginFlip(save, takeForced());
+    const next = L.beginFlip(save, takeForced(), takeOmen());
     if (next === save) return;
     save = next;
     persist();
@@ -2900,16 +3056,25 @@
   function rotate(p, w, done, level) {
     const T = save.settings.short ? SPIN_TIME_SHORT : SPIN_TIME;      // 終点と回転数は、ここで決めたまま変えない
     const from = wheel.rot % 360, to = L.spinEnd(from, p.index, p.offset, w, save.settings.short ? 3 : 5);
-    let t = 0, last = L.indexAt(from, w), kick = 0, tense = false, beat = 0, next = 0.25, heard = 0;
+    const names = wheel.names(), hint = p.omen || null;
+    let t = 0, last = L.indexAt(from, w), kick = 0, tense = false, beat = 0, next = 0.25, heard = 0, passed = 0, told = !hint, named = false;
     pace = T / FAST.spin;
+    omen.clear(); call.close(); setSlow(false);
     if (fast) SFX.silence();      // 前の演出の音を、次のスピンに残さない
     SFX.start(); vibrate(20);
     const task = addTask((real) => {
       const dt = real * warp();
-      t += dt; heard += real;
+      t += dt; heard += real; passed += real;
       const u = L.spinEase(t, T), rot = from + (to - from) * u;
       wheel.set(rot);
       const at = L.pointerAt(rot, w), s = at.index;
+      // 予告は、決まった結果のヒントを色で見せるだけ。赤と虹は、色が出たあとだけ通常の速さに戻す
+      if (!told && t < T && (hint.late ? t >= T - OMEN.late : passed >= OMEN.at)) {
+        told = true;
+        omen.show(hint.k);
+        if (save.settings.climax && (hint.k === 'red' || hint.k === 'rainbow')) setSlow(true);
+      }
+      if (!named && t >= T - CALL_TIME && t < T) { named = true; call.open(names[s]); } else if (named && s !== last) call.set(names[s]);
       if (!tense && t >= T - 1.05) { tense = true; $('app').classList.add('tense'); SFX.tension(1.1); }
       if (level && !tense && t >= next) { next += (0.54 - level * 0.08) * (fast ? 2 : 1); SFX.drive(level, beat++); }
       kick *= Math.exp(-14 * dt);
@@ -2922,6 +3087,8 @@
         wheel.set(L.stopAngle(p.index, p.offset, w));
         setNeedle(0);
         $('app').classList.remove('tense');
+        if (named) call.set(names[p.index]);
+        call.stop(); omen.clear(); setSlow(false);
         done();
       }
     });
@@ -3094,13 +3261,18 @@
     document.body.classList.toggle('asking', !!asked && !sheetOpen());
   }
   /** 取り消せない操作の前に確かめる。ok を押したときだけ fn を実行する */
-  function ask(title, body, ok, fn, tell) {
+  /** opt.name：名前の入力欄を出し、その値で始める。opt.calm：消えるものがない確認（赤くしない） */
+  function ask(title, body, ok, fn, tell, opt) {
     if (asked) return;
+    const o = opt || {};
+    $('confirm').classList.toggle('calm', !!o.calm);
+    $('cNameRow').hidden = o.name === undefined;
+    $('cName').value = o.name || '';
     $('confirm').classList.toggle('tell', !!tell);      // tell：知らせるだけで、ボタンは「閉じる」だけ
     $('cYes').hidden = !!tell;
     $('cNo').textContent = tell ? '閉じる' : 'やめる';
     asked = { fn, back: document.activeElement };
-    $('cTitle').textContent = title; $('cBody').textContent = body; $('cYes').textContent = ok;
+    $('cTitle').textContent = title; if (body instanceof Node) $('cBody').replaceChildren(body); else $('cBody').textContent = body; $('cYes').textContent = ok;
     $('confirm').hidden = false;
     if (APP) history.pushState({ ask: 1 }, '');
     updateInert();
@@ -3127,9 +3299,10 @@
     m.hidden = false;
     if (APP) history.pushState({ modal: 1 }, '');      // アプリとして開いているときは「戻る」で閉じられるようにする
     if (m === $('historyModal')) { renderRateHistory(); renderFlipHistory(); renderRecords(); renderHistory(); disarmReset(); }
+    if (m === $('helpModal')) renderOmenHelp();
     if (m === $('helpModal')) { $('helpSpins').textContent = L.CONFIG.kakuhenSpins; $('helpSplit').textContent = pct(save.game.split[0] / 1000); $('helpLimit').textContent = save.game.limit; $('helpReward').textContent = save.settings.bonus ? `${fmt(save.settings.bonus)}ポイント・「${save.settings.hold === 'bet' ? '賭ける' : '守る'}」` : '0（ルーレットだけ）'; renderShows(); renderFlipHelp(); }
-    $('soundRow').dataset.jump = view === 'chain' ? '' : '演出・音';
-    if (m === $('settingsModal')) renderSkins();
+    $('soundRow').dataset.jump = view === 'rate' ? '演出・音' : '';
+    if (m === $('settingsModal')) { renderSkins(); renderPresets(); }
     if (m === $('settingsModal') && view === 'flip') { $('flFightMsg').textContent = $('flMsg').textContent = ''; renderFlipTune(save.flip.settings); }
     m.firstElementChild.scrollTop = 0;
     renderJump(m);
@@ -3161,12 +3334,89 @@
     sheet.scrollTo({ top: sheet.scrollTop + x.getBoundingClientRect().top - jumpTop(m) - 8, behavior: now || reduced.matches ? 'auto' : 'smooth' });
   }
 
+  /* ---- 設定の保存と呼び出し。今のルーレットの3つの枠だけを見せる ---- */
+  const PRE_FOR = { chain: '連チャン', rate: 'レート', flip: 'フリップ' };
+  /** 主な値 [名前, 表示]。最初の3つは、違いがなくても確認に出す */
+  const PRE_MAIN = {
+    chain: (s) => [['平均点数', minus2(points(L.analyze(s).avg, s.base))], ['分散度', `${Math.round(s.spread)}`], ['連チャン上限', `${s.limit}回`], ['基準ポイント', fmt(s.base)], ['ルーレット前の報酬', fmt(s.bonus)]],
+    rate: (s) => [['平均値', mean2(s.mean)], ['分散度', `${Math.round(s.spread)}`], ['最高額', fmt(s.max)], ['最低額', fmt(s.min)]],
+    flip: (s) => { const t = L.flipStats(s); return [['平均値', minus2(points(t.avg, s.base))], ['分散度', `${Math.round(s.spread)}`], ['上限', `${s.limit}倍`], ['基準ポイント', fmt(s.base)], ['平均連チャン数', `${t.turns.toFixed(2)}回`]]; },
+  };
+  const PRE_MORE = {
+    chain: [['kakuhen', '確変のあり・なし'], ['hold', '報酬の扱い'], ['items', '項目と出現率'], ['pins', '項目の固定'], ['split', '「確変?!」の分岐'], ['timing', 'タイミングの影響']],
+    rate: [['values', '金額と確率'], ['pins', '金額の固定']],
+    flip: [['items', '項目と出現率'], ['pins', '項目の固定']],
+  };
+  const presetNow = (i) => L.presetSettings(save, view, save.presets[view][i].s);
+  function presetState(i) {      // 今の設定と同じか
+    const a = L.presetSettings(save, view, L.settingsOf(save, view)), b = presetNow(i);
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+  function renderPresets() {
+    if ($('settingsModal').hidden) return;
+    const lock = phase === 'effect' || phase === 'spinning' || L.presetLocked(save, view), list = save.presets[view];
+    $('preFor').textContent = `${PRE_FOR[view]}・3つまで`;
+    $('preLock').hidden = !lock || !list.some(Boolean);
+    const html = list.map((x, i) => {
+      if (!x) return `<li data-i="${i}"><span class="free">${i + 1}　空き</span><span class="do"><button type="button" class="put">今の設定を保存</button></span></li>`;
+      const m = PRE_MAIN[view](presetNow(i));
+      return `<li data-i="${i}"><span class="who"><b>${esc(x.name)}${presetState(i) ? '<i>今の設定</i>' : ''}</b><small>${m.slice(0, 3).map(([k, v]) => `${k.replace(/^(平均|連チャン上限|最高額).*/, (t) => (t[0] === '平' ? '平均' : t[0] === '連' ? '上限' : '最高'))}${v}`).join('・')}</small></span>`
+        + `<span class="do"><button type="button" class="load"${lock ? ' disabled' : ''} aria-label="「${esc(x.name)}」を呼び出す">呼び出す</button><button type="button" class="put" aria-label="「${esc(x.name)}」に上書き">上書き</button><button type="button" class="del" aria-label="「${esc(x.name)}」を削除">削除</button></span></li>`;
+    }).join('');
+    if ($('preList').dataset.h !== html) { $('preList').innerHTML = html; $('preList').dataset.h = html; }
+  }
+  /** from から to への違いの表 */
+  function presetDiff(from, to) {
+    const a = PRE_MAIN[view](from), b = PRE_MAIN[view](to), d = document.createDocumentFragment(), dl = document.createElement('dl'), p = document.createElement('p');
+    dl.className = 'diff';
+    dl.innerHTML = a.map(([k, v], i) => (v === b[i][1] ? (i < 3 ? `<div class="same"><dt>${k}</dt><dd>${v}（同じ）</dd></div>` : '') : `<div><dt>${k}</dt><dd><s>${v} →</s> ${b[i][1]}</dd></div>`)).join('');
+    const more = PRE_MORE[view].filter(([k]) => JSON.stringify(from[k]) !== JSON.stringify(to[k])).map((x) => x[1]);
+    p.textContent = more.length ? `ほかに変わるもの：${more.join('・')}` : a.every((x, i) => x[1] === b[i][1]) ? '今の設定と同じです。' : '';
+    d.append(dl, p);
+    return d;
+  }
+  function presetBrief(m) { const d = document.createDocumentFragment(); for (const x of m.slice(0, 3)) { const s = document.createElement('span'); s.className = 'brief'; s.textContent = x.join(' '); d.append(s); } return d; }
+  function onPreset(e) {
+    const t = e.target.closest('button'), i = t ? Number(t.closest('li').dataset.i) : -1, v = view;
+    if (!t || t.disabled) return;
+    adoptIfIdle();
+    const x = save.presets[v][i], done = (next, said) => { if (view !== v) return; adoptIfIdle(); save = next(); persist(); renderPresets(); toast(said); };
+    if (t.classList.contains('put')) {
+      const now = L.settingsOf(save, v), name = () => $('cName').value;
+      if (!x) ask('今の設定を保存', presetBrief(PRE_MAIN[v](now)), '保存', () => done(() => L.savePreset(save, v, i, name()), '設定を保存しました'), false, { name: `設定${i + 1}`, calm: true });
+      else ask(`「${x.name}」\nに上書きしますか？`, presetDiff(presetNow(i), L.presetSettings(save, v, now)), '上書き', () => done(() => L.savePreset(save, v, i, name()), '設定を上書きしました'), false, { name: x.name });
+    } else if (!x) renderPresets();      // 別のタブで消えていた
+    else if (t.classList.contains('del')) ask(`「${x.name}」\nを削除しますか？`, '保存した設定だけを消します。今の設定・履歴・収支は変わりません。', '削除', () => done(() => L.removePreset(save, v, i), '保存した設定を削除しました'));
+    else ask(`「${x.name}」\nを呼び出しますか？`, presetDiff(L.settingsOf(save, v), presetNow(i)), '呼び出す', () => {
+      if (view !== v) return;
+      adoptIfIdle();
+      const next = L.loadPreset(save, v, i), ok = next !== save;      // 別のタブでゲームが始まっていたら、呼び出さない
+      save = next;
+      if (v === 'rate') showRateChange(); else if (v === 'flip') showFlipChange(); else { persist(); if (phase === 'idle') { renderAll(); wheel.set(save.game.rotation); } else renderChrome(); }
+      renderPresets();
+      toast(ok ? `「${x.name}」を呼び出しました` : '呼び出しは、ゲームが終わるとできます');
+    }, false, { calm: true });
+  }
+
   /** 遊び方：演出ごとの確変率を、今の分岐の設定から計算して並べる */
   function renderShows() {
     const g = save.game, names = SHOW_NAME, way = save.settings.timing;
     $('helpShows').innerHTML = L.showTable(g.split).map((x) => `<li data-k="${x.k}"><b>${names[x.k][0]}</b><span>${names[x.k][1]}</span><span>確変 <i>${(x.split[0] / 10).toFixed(1)}%</i></span><small>出る割合 ${(x.w * 100).toFixed(1)}%</small></li>`).join('');
     $('helpPlain').hidden = save.settings.vary;
     $('helpTiming').textContent = { none: 'タップしてから止まるまでに進む量は毎回ばらばらなので、どこでタップしても割合は変わりません。', weak: 'タップしてから止まるまでに進む量は、毎回少し変わります。狙うと少しだけ有利です。', strong: 'タップしてから止まるまでに進む量は毎回同じなので、タイミングを狙えます。' }[way] + '（設定の「タイミングの影響」で変えられます）';
+  }
+  /** 遊び方：予告ごとの期待度（良い結果になる割合）を、今の設定の出現率から計算して並べる */
+  function renderOmenHelp() {
+    const s = save.settings, style = s.omen, odds = L.analyze(s).odds;
+    const share = (list, good) => L.goodShare(good(list.map((o) => o.k)), list.map((o) => o.p));
+    const col = [[s.kakuhen ? 'normal' : 'noKakuhen'], ['kakuhen']].map(([k]) => (odds[k] ? share(odds[k], (c) => L.goodChain(k, c)) : 0));
+    col.push(share(L.flipStats(save.flip.settings).odds, (c) => L.goodFlip('fight', c, false)));
+    const t = col.map((q) => L.omenTable(style, q)), off = style === 'none', name = $('omenSeg').querySelector(`[data-v=${style}]`).textContent;
+    $('helpOmen').hidden = off;
+    $('helpOmenCap').textContent = `期待度（良い結果になる割合）。今の設定と「${name}」モードで計算`;
+    $('helpOmen').tBodies[0].innerHTML = L.OMENS.filter((k) => t.some((x) => x.some((y) => y.k === k))).map((k) => `<tr><th scope="row"><i class="om-dot" data-omen="${k}"><u></u></i>${OMEN.name[k]}</th>`
+      + t.map((x) => { const y = x.find((z) => z.k === k); return y ? `<td><b>${Math.round(y.rate * 100)}%</b><small>出る確率${(y.p * 100).toFixed(1)}%</small></td>` : '<td>−</td>'; }).join('') + '</tr>').join('');
+    $('helpOmenOff').textContent = off ? '今は「予告なし」なので、予告は出ません。' : `予告が出ないときに良い結果になる割合は、通常中${col.map((q, i) => { const on = t[i].reduce((x, y) => x + y.p, 0), hit = t[i].reduce((x, y) => x + y.p * y.rate, 0); return `${Math.round(((q - hit) / (1 - on)) * 100)}%`; }).map((v, i) => ['', '・確変中', '・勝負盤'][i] + v).join('')}です。勝負盤は、盾を持っていないときの値です。`;
   }
   /** 遊び方：フリップの各盤の確率と平均を、設定データから計算して並べる */
   function renderFlipHelp() {
@@ -3199,7 +3449,7 @@
       setTimeout(() => m.classList.remove('closing'), 220);
     });
     updateInert();
-    if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+    if (opener && opener.isConnected) ($('tools').contains(opener) && $('openMenu').offsetWidth ? $('openMenu') : opener).focus({ preventScroll: true });
   }
   function adoptIfIdle() { if ((phase === 'idle' || phase === 'result') && adoptDisk()) enter(); }
 
@@ -3356,6 +3606,8 @@
   $('rateReset').addEventListener('click', () => changeRate(Object.assign({}, L.CONFIG.rate.defaults), '標準の設定に戻しました'));
   $('tabChain').addEventListener('click', () => setView('chain'));
   $('tabRate').addEventListener('click', () => setView('rate'));
+  $('resFlow').addEventListener('scroll', flowEdge, { passive: true });
+  if (window.ResizeObserver) new ResizeObserver(flowEnd).observe($('resFlow').firstElementChild);      // 画面の向きなどで幅が変わっても、最後が見えるように
   $('resRate').addEventListener('click', () => setView('rate'));
   $('resFlip').addEventListener('click', () => { if (performance.now() >= readyAt) setView('flip'); });      // 連チャンの点数は持ち込まず、画面だけを切り替える
   $('rrChain').addEventListener('click', () => setView('chain'));
@@ -3448,13 +3700,15 @@
     seg.innerHTML = '<button type="button" data-v="pick">毎回選ぶ</button><button type="button" data-v="all">総取り</button>';
     seg.addEventListener('click', (e) => { const v = e.target.dataset.v; if (v && v !== save.flip.settings.pay) changeFlip({ pay: v }, v === 'all' ? '総取り：ほかの全員が払います' : '払う人を毎回選びます'); });
   }
-  $('flRepick').addEventListener('click', () => pickWinner(null));
+  for (const id of ['flRepick', 'flBack']) $(id).addEventListener('click', () => pickWinner(null));
   $('flipAgain').addEventListener('click', flipAgain);
   $('flUndo').addEventListener('click', askUndo);
   $('flUndo2').addEventListener('click', askUndo);
   $('flReset').addEventListener('click', askReset);
   $('cNo').addEventListener('click', () => answer(false));
   $('cYes').addEventListener('click', () => answer(true));
+  $('cName').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); answer(true); } });
+  $('preList').addEventListener('click', onPreset);
   $('flLimitSeg').innerHTML = L.CONFIG.flip.limits.map((n) => `<button type="button" data-v="${n}">${n}倍</button>`).join('');
   $('flLimitSeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) changeFlip({ limit: Number(v) }); });
   $('flBase').addEventListener('change', () => {
@@ -3493,6 +3747,14 @@
 
   $('limitSeg').innerHTML = L.CONFIG.limits.map((n) => `<button type="button" data-v="${n}">${n}回</button>`).join('');
   $('limitSeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) change({ limit: Number(v) }); });
+  $('omenSeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) change({ omen: v }, '次のスピンから変わります'); });
+  $('volumeSeg').addEventListener('click', (e) => {
+    const v = Number(e.target.dataset.v);
+    if (!e.target.dataset.v) return;
+    SFX.silence();
+    change({ volume: v });
+    if (v) { SFX.unlock(); SFX.volume(); setTimeout(() => SFX.sample(), 60); }
+  });
   $('timingSeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) change({ timing: v }, '次のスピンから変わります'); });
   $('varySeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) change({ vary: v === '1' }); });
   $('kakuSeg').addEventListener('click', (e) => { const v = e.target.dataset.v; if (v) change({ kakuhen: v === '1' }); });
@@ -3523,7 +3785,6 @@
   for (const i of document.querySelectorAll('[data-set]')) {
     i.addEventListener('change', () => {
       change({ [i.dataset.set]: i.checked });
-      if (i.dataset.set === 'sound') { if (i.checked) { SFX.unlock(); setTimeout(() => SFX.tick(1), 60); } else SFX.silence(); }
       if (i.dataset.set === 'auto') armAuto();      // 連チャンの途中でオンにしたら、設定を閉じたあとに回り始める
       if (i.dataset.set === 'vibrate' && i.checked) vibrate(40);
     });
@@ -3554,6 +3815,10 @@
   $('newsList').innerHTML = UPDATES.map(([date, title, items]) => `<li><time>${date}</time><b>${title}</b><ul>${items.map((t) => `<li>${t}</li>`).join('')}</ul></li>`).join('');
   $('openNews').addEventListener('click', () => openModal($('newsModal')));
   $('openHelp').addEventListener('click', () => openModal($('helpModal')));
+  const openTools = (on) => { $('tools').classList.toggle('open', on); $('openMenu').setAttribute('aria-expanded', on); };
+  $('openMenu').addEventListener('click', () => openTools(!$('tools').classList.contains('open')));
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#tools, #openMenu')) openTools(false); }, { passive: true });
+  $('tools').addEventListener('click', () => openTools(false));
   for (const id of ['openHistory', 'resHistory', 'rrHistory', 'flHistory']) $(id).addEventListener('click', () => openModal($('historyModal')));
   for (const id of ['openSettings', 'resSettings', 'rrSettings', 'flSettings']) $(id).addEventListener('click', () => openModal($('settingsModal')));
   for (const m of modals) m.addEventListener('click', (e) => { if (e.target === m || e.target.hasAttribute('data-close')) closeModals(); });
@@ -3595,6 +3860,7 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && asked) answer(false);
     else if (e.key === 'Escape' && modalOpen()) closeModals();
+    else if (e.key === 'Escape' && $('tools').classList.contains('open')) { openTools(false); $('openMenu').focus(); }
     else if ((e.key === ' ' || e.key === 'Enter') && active && !modalOpen() && !e.repeat && ![$('skip'), $('fast')].includes(document.activeElement)) { e.preventDefault(); active.skip(); }
   });
 
@@ -3641,7 +3907,7 @@
     const m = x.measureText('8'), dy = (m.actualBoundingBoxAscent - m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) / 200;
     if (Math.abs(dy) < 0.3) document.documentElement.style.setProperty('--num-dy', dy.toFixed(3));
   } catch (e) { /* 測れない端末ではそのまま */ }
-  window.addEventListener('resize', () => { FX.resize(); placeFast(); if (stage) stage.again(); for (const id of ['spinLabel', 'hope', 'total', 'points', 'pointsOf', 'resTitle', 'resReward', 'resRoulette', 'resSum', 'resDelta', 'resTotal', 'rateLo', 'rateMean', 'rateHi', 'rrValue']) fit($(id));
+  window.addEventListener('resize', () => { FX.resize(); placeFast(); if (call.on) { call.place(); call.set(call.now); } if (stage) stage.again(); for (const id of ['spinLabel', 'hope', 'total', 'points', 'pointsOf', 'resTitle', 'resReward', 'resRoulette', 'resSum', 'resDelta', 'resTotal', 'rateLo', 'rateMean', 'rateHi', 'rrValue']) fit($(id));
     fit($('rateNow').parentNode);
     if (view === 'flip') {
       for (const id of ['flA', 'flB', 'flC', 'flTitle', 'flDelta', 'flPay']) fit($(id));
@@ -3687,7 +3953,7 @@
   /* ================================================================
    * デバッグ（?debug=1 のときだけ）
    * ================================================================ */
-  let renderDebug = () => {}, takeForced = () => undefined;
+  let renderDebug = () => {}, takeForced = () => undefined, takeOmen = () => undefined;
   if (DEBUG) {
     // [表示名, 演出名, 開始時の状態, 止まるマス, 溜めの種類]
     const SCENES = [
@@ -3703,6 +3969,7 @@
       ['3連（炎）', 'chain', { chain: 2 }, 'x2'],
       ['5連（雷）', 'chain', { chain: 4 }, 'x2'],
       ['7連（極）', 'chain', { chain: 6 }, 'x2'],
+      ['×3で突入', 'chainEntry', { chain: 0 }, 'x3'], ['×3で2連', 'chain', { chain: 1 }, 'x3'], ['×5で3連', 'chain', { chain: 2 }, 'x5'], ['×3で7連', 'chain', { chain: 6 }, 'x3'],
       ['COMPLETE', 'complete', { chain: 6, limit: 7 }, 'x2'],
       ['STOP ×1', 'stop', { chain: 0 }, 'stop'],
       ['STOP ×64', 'stop', { chain: 6 }, 'stop'],
@@ -3722,6 +3989,9 @@
       + '<label>フリップ 盾<select id="dShield"><option value="">なし</option><option value="1">あり</option></select></label>'
       + '<label>フリップ 次の盤<select id="dWheel"><option value="fight">勝負盤</option><option value="hot">激アツ盤</option></select></label>'
       + '<label>次に止まるマス<select id="dNext"></select></label>'
+      + `<label>次の予告<select id="dOmen"><option value="">抽選どおり</option>${L.OMENS.map((k) => `<option value="${k}">${OMEN.name[k]}</option>`).join('')}<option value="-">なし</option></select></label>`
+      + '<label>演出モード<select id="dStyle"><option value="std">標準</option><option value="sharp">メリハリ</option><option value="notice">告知</option><option value="none">予告なし</option></select></label>'
+      + '<button type="button" id="dGo">この指定で回す</button>'
       + '<p style="margin-top:8px">演出の単独再生</p><div class="btns"></div></div></details>';
     SCENES.forEach((s, i) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = s[0]; b.dataset.i = i; root.querySelector('.btns').append(b); });
 
@@ -3811,14 +4081,28 @@
       if (P && ![...$('dP').options].some((x) => Number(x.value) === P)) $('dP').insertAdjacentHTML('beforeend', `<option value="${P}">${P}倍</option>`);
       $('dP').value = P; $('dShield').value = save.flip.game.shield ? '1' : ''; $('dWheel').value = save.flip.game.wheel === 'hot' ? 'hot' : 'fight';
       for (const el of root.querySelectorAll('select, button')) {      // 今見ているルーレットのものだけ使える
-        const of = el.dataset.rate ? 'rate' : el.dataset.flip || ['dP', 'dShield', 'dWheel'].includes(el.id) ? 'flip' : 'chain', mine = el.id === 'dNext' || of === view;
+        const of = el.dataset.rate ? 'rate' : el.dataset.flip || ['dP', 'dShield', 'dWheel'].includes(el.id) ? 'flip' : 'chain', mine = el.id === 'dNext' || (['dOmen', 'dStyle', 'dGo'].includes(el.id) ? view !== 'rate' : of === view);
         el.disabled = off || !mine;
         (el.tagName === 'BUTTON' ? el : el.parentNode).hidden = !mine;
       }
+      $('dStyle').value = save.settings.omen;
       $('dLeft').disabled = off || view !== 'chain' || g.mode !== 'kakuhen';
     };
     // 指定は1スピン限り
-    takeForced = () => { const v = $('dNext').value; $('dNext').value = ''; return v === '' ? undefined : Number(v); };
+    takeForced = () => {
+      const v = $('dNext').value, k = $('dOmen').value;
+      $('dNext').value = '';
+      // 虹は良い結果のときだけ。マスの指定が合わなければ、良い結果のマスの中から選ぶ
+      if (k === 'rainbow' && view !== 'rate') {
+        const f = save.flip.game, t = view === 'flip' ? L.flipTable(f) : L.tableOf(save.game), good = view === 'flip' ? L.goodFlip(f.wheel, t.cells, f.shield) : L.goodChain(L.wheelKey(save.game), t.cells);
+        const can = good.map((x, i) => (x ? i : -1)).filter((i) => i >= 0);
+        if (can.length && !good[v === '' ? -1 : Number(v)]) return pick(can);
+      }
+      return v === '' ? undefined : Number(v);
+    };
+    takeOmen = () => { const k = $('dOmen').value; $('dOmen').value = ''; return k || undefined; };
+    $('dStyle').addEventListener('change', () => change({ omen: $('dStyle').value }));
+    $('dGo').addEventListener('click', () => { if (phase !== 'idle' || flipStep()) return; root.querySelector('details').open = false; readyAt = 0; startSpin(); });
 
     const apply = () => {
       if (phase !== 'idle') return;
@@ -3841,7 +4125,7 @@
       root.querySelector('details').open = false;
       renderChrome();
       // 保存データには触れず、仮のゲームで再生する
-      const g = Object.assign(L.newGame(Object.assign({}, save.settings, { limit: 10, kakuhen: true, items: null, pins: {}, split: L.CONFIG.defaults.split, avg: null, spread: 50 })), state);
+      const g = Object.assign(L.newGame(Object.assign({}, save.settings, { limit: 10, kakuhen: true, items: /x[35]/.test(cell) ? { normal: [{ k: 'stop', p: 500 }, { k: cell, p: 500 }] } : null, pins: {}, split: L.CONFIG.defaults.split, avg: null, spread: 50 })), state);
       g.mult = Math.pow(2, g.chain);
       const index = L.tableOf(g).cells.indexOf(cell), o = L.applyCell(g, index);
       const start = name === 'last' || name === 'kakuhenEnd' ? Object.assign({}, o.after, { mode: 'kakuhen', left: o.after.left }) : g;

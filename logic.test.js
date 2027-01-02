@@ -360,7 +360,7 @@ test('×0（帳消し）は、それまでの獲得予定を0にして終了す�
   }
   let s = L.newSave();
   for (const c of ['x2', 'zero']) { s = L.beginSpin(s, L.tableOf(s.game).cells.indexOf(c)); s = L.commitSpin(s, s.game.pending.id).save; }
-  assert.deepEqual(s.records, { total: 0, best: 1, games: 1, plus: 0, sum: 0, all: [1, 0], shows: { panel: [0, 0], door: [0, 0], croon: [0, 0], notice: [0, 0] } });
+  assert.deepEqual(s.records, { total: 0, best: 1, top: 0, games: 1, plus: 0, sum: 0, all: [1, 0], shows: { panel: [0, 0], door: [0, 0], croon: [0, 0], notice: [0, 0] } });
   assert.deepEqual([s.history[0].result, s.history[0].mult, s.history[0].delta], ['zero', 2, 0]);
   const re = L.sanitize(JSON.parse(JSON.stringify(s)));
   assert.deepEqual([re.history, re.game], [s.history, s.game]);
@@ -452,9 +452,9 @@ test('ゲーム途中は基準ポイント・上限・確変設定を変えら�
   let s = L.changeSettings(L.newSave(), { base: 250, limit: 10, kakuhen: false });
   assert.deepEqual([s.game.base, s.game.limit, s.game.kakuhen], [250, 10, false]);
   s = L.beginSpin(s, 0);
-  const locked = L.changeSettings(s, { base: 1, limit: 5, kakuhen: true, sound: false });
+  const locked = L.changeSettings(s, { base: 1, limit: 5, kakuhen: true, volume: 0 });
   assert.deepEqual([locked.settings.base, locked.settings.limit, locked.settings.kakuhen], [250, 10, false]);
-  assert.equal(locked.settings.sound, false);
+  assert.equal(locked.settings.volume, 0);
   assert.equal(locked.game, s.game);
 });
 
@@ -625,7 +625,7 @@ test('×0 を追加する前の保存データを引き継ぐ（進行中のゲ�
   const old = Object.assign({}, now, { settings: { base: 250, limit: 5, kakuhen: true, sound: false, avg: 3, rate: 0.25 },
     game: Object.assign(game, { odds: null, chain: 1, mult: 2, mode: 'kakuhen', left: 3, pending: { id: 'p', index: 7, offset: 0.1 } }) });
   const r = L.sanitize(old);
-  assert.deepEqual([r.settings.base, r.settings.limit, r.settings.avg, r.settings.spread, r.settings.sound], [250, 5, 3, 100, false]);
+  assert.deepEqual([r.settings.base, r.settings.limit, r.settings.avg, r.settings.spread, r.settings.volume], [250, 5, 3, 100, 0]);
   assert.deepEqual([r.game.id, r.game.pending.index, L.tableOf(r.game).cells.length], [old.game.id, 7, 8]);
   assert.equal(L.commitSpin(r, 'p').outcome.cell, 'super');
   delete old.settings.rate; delete old.settings.avg;
@@ -635,10 +635,10 @@ test('×0 を追加する前の保存データを引き継ぐ（進行中のゲ�
 test('実績の集計：ゲーム数・プラス回数・平均。旧データは合計を保ったまま0から数える', () => {
   let s = L.newSave();
   for (const i of [1, 1, 8]) { s = L.beginSpin(s, i); s = L.nextGame(L.commitSpin(s, s.game.pending.id).save); }
-  assert.deepEqual(s.records, { total: 100, best: 0, games: 3, plus: 2, sum: 100, all: [3, 100], shows: { panel: [0, 0], door: [0, 0], croon: [0, 0], notice: [0, 0] } });
+  assert.deepEqual(s.records, { total: 100, best: 0, top: 100, games: 3, plus: 2, sum: 100, all: [3, 100], shows: { panel: [0, 0], door: [0, 0], croon: [0, 0], notice: [0, 0] } });
   const old = JSON.parse(JSON.stringify(s));
   old.records = { total: 5000, best: 4 };
-  assert.deepEqual(L.sanitize(old).records, { total: 5000, best: 4, games: 0, plus: 0, sum: 0, all: [0, 0], shows: { panel: [0, 0], door: [0, 0], croon: [0, 0], notice: [0, 0] } });
+  assert.deepEqual(L.sanitize(old).records, { total: 5000, best: 4, top: null, games: 0, plus: 0, sum: 0, all: [0, 0], shows: { panel: [0, 0], door: [0, 0], croon: [0, 0], notice: [0, 0] } });
 });
 
 test('自己ベストの更新は、過去の記録を超えたときだけ', () => {
@@ -1582,4 +1582,156 @@ test('フリップ：標準の配分で100万ゲーム。平均5.619倍・プラ
     if (end === 'max') max++;
   }
   near(total / N, want.avg, 0.07); near((plus / N) * 100, want.plus * 100, 0.25); near((max / N) * 100, want.max * 100, 0.08);
+});
+
+/* ---------------- 予告 ---------------- */
+const within = (a, b, d, m) => assert.ok(Math.abs(a - b) <= d, `${m}: ${a} と ${b}`);
+const styled = (omen) => L.changeSettings(L.newSave(), { omen });
+const good3 = () => { const s = styled('std'), g = s.game, f = s.flip.game; return {
+  normal: L.goodShare(L.goodChain('normal', g.table.normal.cells), g.table.normal.w),
+  kakuhen: L.goodShare(L.goodChain('kakuhen', g.table.kakuhen.cells), g.table.kakuhen.w),
+  flip: L.goodShare(L.goodFlip('fight', f.table.cells, false), f.table.w),
+}; };
+
+test('予告：標準の盤での期待度が、決めた表と合う', () => {
+  const q = good3(), want = { normal: [27, 56, 89, 100], kakuhen: [18, 42, 83, 100], flip: [25, 52, 88, 100] };
+  within(q.normal, 0.2, 1e-9, '通常の良い結果'); within(q.kakuhen, 0.125, 1e-9, '確変中'); within(q.flip, 0.18, 1e-9, 'フリップ');
+  for (const k in want) L.omenTable('std', q[k]).forEach((x, i) => within(x.rate * 100, want[k][i], 0.51, `${k} ${x.k}`));
+  within(L.omenTable('sharp', q.normal)[0].rate * 100, 95, 0.5, 'メリハリ 通常'); within(L.omenTable('sharp', q.flip)[0].rate * 100, 94, 0.5, 'メリハリ フリップ');
+  assert.deepEqual(L.omenTable('sharp', 0.2).map((x) => x.k), ['red', 'rainbow']);
+  assert.deepEqual(L.omenTable('notice', 0.2).map((x) => [x.k, x.rate]), [['rainbow', 1]]);
+  assert.deepEqual([L.omenTable('none', 0.2), L.omenTable('std', 0)], [[], []]);
+});
+
+test('予告：良い結果の決め方', () => {
+  assert.deepEqual(L.goodChain('normal', ['stop', 'x2', 'x3', 'x9', 'kakuhen', 'super', 'zero', 'reverse']), [false, false, true, true, true, true, false, false]);
+  assert.deepEqual(L.goodChain('super', ['x2', 'x5', 'stop']), [false, false, false]);
+  assert.deepEqual(L.goodFlip('fight', ['+4', '+5', '+20', 'x2', 'x3', 'shield', 'hot', '-5', '/2', 'stop', 'lose'], false), [false, true, true, false, true, true, true, false, false, false, false]);
+  assert.deepEqual(L.goodFlip('fight', ['shield', 'hot'], true), [false, true]);      // 盾を持っていれば、盾のマスは＋3
+  assert.deepEqual(L.goodFlip('start', ['+5'], false).concat(L.goodFlip('hot', ['x5', '+20'], false)), [false, false, false]);
+});
+
+test('予告：超確変中・スタート盤・激アツ盤・良い結果のない盤では出ない。回転前に保存し、再読込で変わらない', () => {
+  const s = styled('std');
+  for (let i = 0; i < 300; i++) {
+    assert.equal(L.beginSpin(Object.assign({}, s, { game: Object.assign({}, s.game, { mode: 'super', chain: 1, mult: 2 }) })).game.pending.omen, null);
+    assert.equal(L.beginSpin(L.changeSettings(s, { kakuhen: false })).game.pending.omen, null);
+    const f = L.pickFlip(s, 1);
+    assert.equal(L.beginFlip(f).flip.game.pending.omen, null);
+    assert.equal(L.beginFlip(Object.assign({}, f, { flip: Object.assign({}, f.flip, { game: Object.assign({}, f.flip.game, { P: 3, wheel: 'hot', payers: [2] }) }) })).flip.game.pending.omen, null);
+    const a = L.beginSpin(s);
+    assert.deepEqual(L.sanitize(JSON.parse(JSON.stringify(a))).game.pending, a.game.pending);
+    assert.equal(L.beginSpin(a), a);
+  }
+  assert.ok(!('omen' in L.beginRate(s).rate.pending));
+});
+
+test('予告：虹は良い結果だけ。保存データが壊れていても、虹を偽って出さない', () => {
+  const s = styled('std'), cells = s.game.table.normal.cells, bad = cells.indexOf('x2'), good = cells.indexOf('kakuhen');
+  assert.deepEqual(L.beginSpin(s, good, 'rainbow').game.pending.omen, { k: 'rainbow', late: false });
+  assert.equal(L.beginSpin(s, bad, 'rainbow').game.pending.omen, null);
+  assert.deepEqual(L.beginSpin(styled('notice'), good, 'rainbow').game.pending.omen, { k: 'rainbow', late: true });
+  const a = JSON.parse(JSON.stringify(L.beginSpin(s, bad, 'red')));
+  a.game.pending.omen.k = 'rainbow';
+  assert.ok(!('omen' in L.sanitize(a).game.pending));
+  for (const x of [1, 'red', {}, { k: 'pink', late: false }, { k: 'red' }]) { a.game.pending.omen = x; const r = L.sanitize(a).game.pending; assert.ok(!('omen' in r) && r.index === bad); }
+  delete a.game.pending.omen;
+  assert.equal(L.sanitize(a).game.pending.index, bad);      // 更新前の、回転中のデータ
+});
+
+test('予告：どのモードでも、同じ乱数なら止まるマスと位置は同じ', () => {
+  const real = globalThis.crypto.getRandomValues, seed = Array.from({ length: 64 }, () => { const a = new Uint32Array(1); real.call(globalThis.crypto, a); return a[0]; });
+  const run = (omen, from) => {
+    const s = styled(omen), f = L.pickFlip(s, 1), g = Object.assign({}, f.flip.game, { P: 3, wheel: 'fight', payers: [2], steps: [{ k: '+3', P: 3, shield: false }] });
+    let i = from;
+    globalThis.crypto.getRandomValues = (a) => { a[0] = seed[i++ % 64]; return a; };
+    try {
+      const p = L.beginSpin(s).game.pending, q = L.beginFlip(Object.assign({}, f, { flip: Object.assign({}, f.flip, { game: g }) })).flip.game.pending;
+      i = from + 20;      // 予告を引いた回数が違っても、フリップは同じ場所から比べる
+      const r = L.beginFlip(Object.assign({}, f, { flip: Object.assign({}, f.flip, { game: g }) })).flip.game.pending;
+      return [p.index, p.offset, p.show, p.slip, r.index, r.offset, !!q];
+    } finally { globalThis.crypto.getRandomValues = real; }
+  };
+  for (let n = 0; n < 40; n++) { const a = run('std', n); for (const m of ['sharp', 'notice', 'none']) assert.deepEqual(run(m, n), a); }
+});
+
+/* ---------------- 結果の流れと記録 ---------------- */
+test('連チャンの流れと自己ベスト', () => {
+  let s = L.newSave();
+  const go = (k, spot) => { const t = L.tableOf(s.game), a = L.beginSpin(s, t.cells.indexOf(k)); const r = L.commitSpin(a, a.game.pending.id, spot); s = r.save; return r.outcome; };
+  go('x2'); go('kakuhen', 0.0001); go('x2'); go('stop');
+  assert.deepEqual(s.game.steps, ['x2', 'kakuhen', 'x2', 'stop']);
+  assert.ok(!s.game.finished.newBest && !s.game.finished.newTop);      // 最初のゲームは比べる記録がない
+  assert.equal(s.records.top, 800);
+  s = L.nextGame(s); go('x2'); go('stop');
+  assert.ok(!s.game.finished.newTop); assert.equal(s.records.top, 800);
+  s = L.nextGame(s); for (let i = 0; i < 4; i++) go('x2'); go('stop');
+  assert.ok(s.game.finished.newBest && s.game.finished.newTop); assert.equal(s.records.top, 1600);
+  const old = JSON.parse(JSON.stringify(s)); delete old.records.top; delete old.game.steps;
+  const r = L.sanitize(old);
+  assert.equal(r.records.top, 1600); assert.deepEqual(r.game.steps, []);
+  assert.equal(L.sanitize(JSON.parse(JSON.stringify(L.resetRecords(r)))).records.top, null);      // リセットしたあとは、履歴から作り直さない
+});
+
+test('フリップの連勝と最高獲得。選び直し・取り消しでも合う', () => {
+  let s = L.editFlip(L.newSave(), { type: 'add' }).save;
+  const fight = (k) => { const c = L.flipTable(s.flip.game).cells, a = L.beginFlip(s, c.indexOf(k)); s = L.commitFlip(a, a.flip.game.pending.id).save; };
+  const game = (ids, ks) => { for (const id of ids) s = L.pickFlip(s, id); if (L.flipAsk(s.flip) === 'payers') s = L.payFlip(s, 'all'); if (!L.flipPayers(s.flip).length) s = L.payFlip(s, 'all'); ks.forEach(fight); const f = s.flip.game.finished; return f; };
+  const next = () => { s = L.clearFlip(s); };
+  let f = game([1], ['+2', 'stop']); assert.deepEqual([f.run, f.tops], [1, []]); next();
+  f = game([2, null, 1], ['+5', 'stop']); assert.deepEqual([f.run, f.tops], [2, [1]]); next();
+  assert.deepEqual(s.flip.people.map((x) => x.top), [1000, 0, 0]);
+  const was = s;
+  s = L.undoFlip(s, s.flip.last.id);
+  assert.deepEqual(s.flip.people.map((x) => [x.sum, x.top]), [[400, 400], [-200, 0], [-200, 0]]);
+  f = game([1], ['+1', 'stop']); assert.deepEqual([f.run, f.tops], [2, []]); next();
+  f = game([1, 2], ['+1', 'stop']); assert.equal(f.run, 1); next();
+  f = game([1], ['+3', 'lose']); assert.equal(f.run, 1); next();
+  f = game([1], ['+1', 'reverse']); assert.deepEqual([f.run, f.tops], [2, []]);
+  s = was;
+  // 記録がなかった頃のデータ
+  const old = JSON.parse(JSON.stringify(s));
+  old.flip.people.forEach((x) => delete x.top); old.flip.history.forEach((h) => { delete h.who; delete h.run; }); delete old.flip.last.tops;
+  s = L.sanitize(old);
+  assert.deepEqual(s.flip.people.map((x) => x.top), [1000, 0, 0]);
+  f = game([1], ['+1', 'stop']); assert.equal(f.run, 3);
+});
+
+/* ---------------- 設定の保存と呼び出し ---------------- */
+test('設定の保存：呼び出すと、盤の配分と平均が保存時と一致する。保存しない設定は今のまま', () => {
+  let s = L.newSave();
+  s = L.editChain(s, 'normal', { type: 'add', k: 'x3' }).save;
+  s = L.changeSettings(s, { base: 250, bonus: 300, hold: 'bet', limit: 10, avg: 1.7, spread: 64 });
+  s = L.changeRate(s, { min: 200, max: 5000, mean: 1500, spread: 70 });
+  s = L.changeFlip(s, { base: 300, limit: 50, avg: 4.2, spread: 61, turns: 3.4 });
+  const see = (x) => JSON.stringify([x.game.table, x.game.base, x.game.bonus, L.analyze(x.settings).avg, x.rate.table, x.rate.settings, x.flip.game.table, x.flip.game.base, L.flipStats(x.flip.settings)]);
+  const want = see(s);
+  for (const v of ['chain', 'rate', 'flip']) s = L.savePreset(s, v, 1, `  ${v}の  長い長い長い名前  `);
+  assert.equal(s.presets.chain[1].name, 'chainの 長い長い長');
+  s = L.changeSettings(s, { items: null, avg: null, spread: 50, base: 100, bonus: 0, hold: 'keep', limit: 5, volume: 3, omen: 'sharp', kakuhen: false });
+  s = L.changeRate(s, { min: 100, max: 1000, mean: 300, spread: 20 });
+  s = L.changeFlip(s, { items: null, avg: null, turns: null, spread: 50, base: 100, limit: 100, pay: 'all' });
+  assert.notEqual(see(s), want);
+  s = L.sanitize(JSON.parse(JSON.stringify(s)));
+  for (const v of ['chain', 'rate', 'flip']) s = L.loadPreset(s, v, 1);
+  assert.equal(see(s), want);
+  assert.deepEqual([s.settings.volume, s.settings.omen, s.flip.settings.pay], [3, 'sharp', 'all']);
+  assert.equal(L.loadPreset(s, 'chain', 0), s);
+  const mid = L.beginSpin(s); assert.equal(L.loadPreset(mid, 'chain', 1), mid);      // ゲームの途中は呼び出せない
+  assert.equal(L.removePreset(s, 'chain', 1).presets.chain[1], null);
+  const keys = JSON.stringify(s.presets);
+  for (const k of ['volume', 'sound', 'vibrate', 'people', 'history', 'omen', 'pay']) assert.ok(!keys.includes(`"${k}"`), k);
+});
+
+test('設定の保存：壊れたデータは空きにし、呼び出すときに整える', () => {
+  const s = JSON.parse(JSON.stringify(L.savePreset(L.newSave(), 'chain', 0, 'あ')));
+  s.presets.rate = 'x'; s.presets.flip = [{ name: 3 }, { name: 'い', s: { base: -5, limit: 7, items: [1] } }, { name: 'う', s: [] }];
+  const r = L.sanitize(s);
+  assert.deepEqual([r.presets.chain[0].name, r.presets.rate, r.presets.flip[0], r.presets.flip[2]], ['あ', [null, null, null], null, null]);
+  const t = L.loadPreset(r, 'flip', 1);
+  assert.equal(t.flip.settings.limit, 100); assert.ok(t.flip.settings.base >= 1);
+  const old = JSON.parse(JSON.stringify(L.newSave())); delete old.presets; old.settings.sound = true; delete old.settings.volume; delete old.settings.omen;
+  const o = L.sanitize(old);
+  assert.deepEqual([o.settings.volume, o.settings.omen, o.settings.climax, o.presets.chain], [2, 'std', true, [null, null, null]]);
+  old.settings.sound = false; assert.equal(L.sanitize(old).settings.volume, 0);
 });

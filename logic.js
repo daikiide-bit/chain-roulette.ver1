@@ -98,6 +98,19 @@
       // avg: 平均値（基準の何倍か。null は標準の配分）、spread: 分散度、turns: 平均連チャン数（1ゲームで回す回数の平均。null は自動）、items: 編集した項目 [{k, p: 0.1%単位}]、pins: 出現率を固定した項目（古い順）
       defaults: { base: 100, limit: 100, avg: null, spread: 50, turns: null, items: null, pins: [], pay: 'pick' },
     },
+    // 回転中の「予告」。抽選で結果が決まったあとに、出すかどうかと色を選ぶ。結果と確率には影響しない
+    // [良い結果のとき, それ以外のとき] に出る割合（%）。残りは「なし」。late: 止まる直前に出すモード
+    omen: {
+      std:    { blue: [30, 20], green: [25, 5], red: [20, 0.6], rainbow: [4, 0] },
+      sharp:  { red: [30, 0.4], rainbow: [4, 0] },
+      notice: { rainbow: [50, 0] },
+      none:   {},
+    },
+    omenLate: 'notice',
+    // 良い結果：×N はこの倍率以上、＋N はこの数以上。ほかは「確変?!」・超確変・盾・激アツ
+    good: { mult: 3, plus: 5, chain: ['kakuhen', 'super'], flip: ['shield', 'hot'] },
+    volumes: 4,                 // 音量の段階（0: なし、1: 小、2: 中、3: 大）
+    presets: { max: 3, name: 12 },      // 保存しておける設定の数と、名前の文字数の上限
     defaults: {
       avg: null,                // 平均点数（基準ポイント比）。null は標準の配分
       spread: 50,               // 分散度（0〜100）。50 は標準の配分
@@ -107,7 +120,9 @@
       base: 100, limit: 7, kakuhen: true,
       vary: true,               //「確変?!」の演出。true: 期待度で変化、false: パネルのみ
       timing: 'weak', bonus: 1000, hold: 'keep',           // タイミングの影響。none: なし、weak: 弱、strong: 強
-      sound: true, vibrate: true, short: false, auto: false,
+      volume: 2, vibrate: true, short: false, auto: false,
+      omen: 'std',              // 演出モード（CONFIG.omen）
+      climax: true,             // 高速再生中も、見せ場は通常の速さにする
     },
   };
 
@@ -201,6 +216,42 @@
     return i;
   }
 
+  /* ---------------- 予告 ----------------
+   * 決まった結果の「ヒント」。必ず index と offset を決めたあとに選ぶので、どのモードでも結果の出方は同じになる。
+   * 良い結果かどうかは、止まるマスだけで決める（「確変?!」の分岐先は、タップするまで決まっていないので含まない）。 */
+  const OMENS = ['blue', 'green', 'red', 'rainbow'];      // 期待度の低い順
+  const isGood = (k, list) => list.includes(k) || (k[0] === 'x' && Number(k.slice(1)) >= CONFIG.good.mult) || (k[0] === '+' && Number(k.slice(1)) >= CONFIG.good.plus);
+  /** 連チャンの盤面 key で、各マスが良い結果か。超確変中は予告を出さないので、すべて false */
+  const goodChain = (key, cells) => cells.map((k) => key !== 'super' && isGood(k, CONFIG.good.chain));
+  /** フリップの盤で、各マスが良い結果か。予告は勝負盤だけ。盾を持っている間の盾のマスは、実際の効果（＋3）で見る */
+  const goodFlip = (key, cells, shield) => cells.map((k) => key === 'fight' && isGood(flipCell(k, shield), CONFIG.good.flip));
+  /** 予告を1つ選ぶ。good は各マスが良い結果か、want は指定（デバッグ用）。出さないときは null */
+  function drawOmen(style, good, index, want) {
+    if (!good.includes(true)) return null;
+    const late = style === CONFIG.omenLate, t = CONFIG.omen[style] || {}, side = good[index] ? 0 : 1;
+    if (want !== undefined) return OMENS.includes(want) && (want !== 'rainbow' || good[index]) ? { k: want, late } : null;
+    let x = ((u32() + 0.5) / 4294967296) * 100;
+    for (const k of OMENS) {
+      const p = t[k] ? t[k][side] : 0;
+      if (x < p) return { k, late };
+      x -= p;
+    }
+    return null;
+  }
+  /** 良い結果の確率が q の盤での、予告ごとの出る割合 p と期待度 rate（良い結果になる割合）。出ない予告は含まない */
+  function omenTable(style, q) {
+    const t = CONFIG.omen[style] || {};
+    return OMENS.filter((k) => t[k] && q > 0).map((k) => {
+      const a = (q * t[k][0]) / 100, b = ((1 - q) * t[k][1]) / 100;
+      return { k, p: a + b, rate: a / (a + b) };
+    });
+  }
+  /** 盤の中で、良い結果の占める割合 */
+  const goodShare = (good, w) => sum(w.filter((_, i) => good[i])) / sum(w);
+  /** 保存してある予告が正しいか。虹は、良い結果のときだけ */
+  const validOmen = (o, good) => o === null || (!!o && typeof o === 'object' && OMENS.includes(o.k) && typeof o.late === 'boolean' && good !== undefined && (o.k !== 'rainbow' || good));
+  const withoutOmen = (p) => { const q = Object.assign({}, p); delete q.omen; return q; };
+
   /* ---------------- 角度 ----------------
    * 回転 0 のとき、マス 0 の中心が真上。以降は時計回りに並ぶ。
    * 盤面を時計回りに R 度回すと、針（真上）は盤面上の -R 度を指す。
@@ -260,7 +311,8 @@
       hadKakuhen: false, hadSuper: false,
       rotation: offBorder(rotation || 0, table[settings.kakuhen ? 'normal' : 'noKakuhen'].w),
       shows: [],        // このゲームで出た「確変?!」の演出（履歴に残す）
-      pending: null,    // 回転前に保存する抽選結果 { id, index, offset }。「確変?!」なら演出 { show, split, plain, slip } も入る
+      steps: [],        // 止まったマスの順番（結果画面に出す）
+      pending: null,    // 回転前に保存する抽選結果 { id, index, offset }。「確変?!」なら演出 { show, split, plain, slip } も、予告が出るなら omen { k: 色, late: 止まる直前に出す } も入る
       finished: null,   // { result: 'stop'|'reverse'|'zero'|'complete', delta, reward, via }。delta はルーレット分、reward は報酬分の増減で、足すと合計。via は「確変?!」から分岐した印
     };
   }
@@ -1340,7 +1392,7 @@
 
   const flipLevel = (P) => FC.levels.filter((x) => P >= x).length;
 
-  const newPerson = (id, name) => ({ id, name, sum: 0, out: false });
+  const newPerson = (id, name) => ({ id, name, sum: 0, out: false, top: 0 });      // top: 1ゲームの最高獲得
   /** from は、回す人と払う人を引き継ぐ、始める前のゲーム */
   function newFlipGame(settings, rotation, from) {
     return {
@@ -1352,7 +1404,7 @@
       steps: [],          // 計算の履歴 { k: マス, P: 計算後, shield: 計算後の盾, guard, edge }
       cut: false,         // 長くなりすぎて、古い履歴を省いた印
       rotation: offBorder(rotation || 0, fixedWheel('start').w),
-      pending: null,      // 回転前に保存する抽選結果 { id, wheel, index, cell, offset }
+      pending: null,      // 回転前に保存する抽選結果 { id, wheel, index, cell, offset, omen: 予告 }
       finished: null,     // { result: 'stop'|'max'|'lose'|'reverse'（前の版では 'take': 受け取り）, pay: 1人あたりの支払い, delta: 回した人の増減, rows: [[参加者の id, 名前, 増減]] }
     };
   }
@@ -1399,26 +1451,41 @@
   }
 
   /** 抽選して pending に入れる。払う人は、スタート盤の抽選と同時に確定する。回す人か払う人がいない・抽選済み・終了済みなら何もしない */
-  function beginFlip(save, forcedIndex) {
+  function beginFlip(save, forcedIndex, wantOmen) {
     const was = save.flip.game, payers = flipPayers(save.flip);
     if (was.winner === null || was.pending || was.finished || !payers.length) return save;
     const g = was.P > 0 ? was : Object.assign({}, was, { payers, all: save.flip.settings.pay === 'all' });
     const { cells, w } = flipTable(g), forced = Number.isInteger(forcedIndex) && forcedIndex >= 0 && forcedIndex < w.length;
     const index = forced ? forcedIndex : drawIndex(w);
-    return withFlip(save, { game: Object.assign({}, g, { pending: { id: newId(), wheel: g.wheel, index, cell: cells[index], offset: randomOffset() } }) });
+    const pending = { id: newId(), wheel: g.wheel, index, cell: cells[index], offset: randomOffset() };
+    pending.omen = drawOmen(save.settings.omen, goodFlip(g.wheel, cells, g.shield), index, wantOmen);
+    return withFlip(save, { game: Object.assign({}, g, { pending }) });
   }
 
+  /** 履歴 h で回した人の id。記録がない古い履歴では、名前から探す */
+  const flipWho = (F, h) => { if (Number.isInteger(h.who)) return h.who; const x = F.people.find((y) => y.name === h.name); return x ? x.id : null; };
+  const withoutRun = (h) => { const x = Object.assign({}, h); delete x.who; delete x.run; return x; };
+  /** 一番新しい履歴までに、同じ人が続けて回した回数 */
+  function flipRun(F, past) {
+    if (!past.length) return 0;
+    const id = flipWho(F, past[0]);
+    let n = 0;
+    for (const h of past) { if (flipWho(F, h) !== id || id === null) break; if (Number.isInteger(h.run)) return n + h.run; n++; }
+    return Math.max(1, n);
+  }
   /** 精算。回した人の増減と、払う人の増減を足すと必ず0になる。選ばれなかった人は動かない */
   function settleFlip(F, g, result) {
     const list = F.people.filter((x) => x.id === g.winner || g.payers.includes(x.id)), others = list.length - 1, pay = result === 'lose' ? 0 : g.P * g.base, sign = result === 'reverse' ? -1 : 1;
     const rows = list.map((x) => [x.id, x.name, pay ? (x.id === g.winner ? sign * pay * others : -sign * pay) : 0]);
     const delta = pay ? sign * pay * others : 0, who = list.find((x) => x.id === g.winner);
+    const past = F.history.filter((h) => h.id !== g.id), run = past[0] && flipWho(F, past[0]) === g.winner ? flipRun(F, past) + 1 : 1;      // 同じ人が続けて回した回数
+    const tops = rows.filter((r) => { const x = list.find((y) => y.id === r[0]); return x.top > 0 && r[2] > x.top; }).map((r) => r[0]);      // 最高獲得を更新した人。初めての獲得は、比べる記録がないので含まない
     return {
-      game: Object.assign({}, g, { finished: { result, pay, delta, rows } }),
+      game: Object.assign({}, g, { finished: { result, pay, delta, rows, run, tops } }),
       // 直前の精算を取り消すために残していた、収支0の抜けた人は、ここで外す
-      people: F.people.filter((x) => !x.out || x.sum !== 0).map((x) => { const r = rows.find((y) => y[0] === x.id); return r ? Object.assign({}, x, { sum: x.sum + r[2] }) : x; }),
-      last: { id: g.id, rows: rows.map((r) => [r[0], r[2]]) },
-      history: [{ id: g.id, result, name: who.name, P: g.P, pay, delta, n: list.length, ids: list.map((x) => x.id), payers: list.filter((x) => x !== who).map((x) => x.name), all: g.all }].concat(F.history.filter((h) => h.id !== g.id)).slice(0, FC.historySize),
+      people: F.people.filter((x) => !x.out || x.sum !== 0).map((x) => { const r = rows.find((y) => y[0] === x.id); return r ? Object.assign({}, x, { sum: x.sum + r[2], top: Math.max(x.top, r[2]) }) : x; }),
+      last: { id: g.id, rows: rows.map((r) => [r[0], r[2]]), tops: list.map((x) => [x.id, x.top]) },
+      history: [{ id: g.id, result, name: who.name, P: g.P, pay, delta, n: list.length, ids: list.map((x) => x.id), payers: list.filter((x) => x !== who).map((x) => x.name), all: g.all, who: g.winner, run }].concat(past).slice(0, FC.historySize),
     };
   }
 
@@ -1446,7 +1513,7 @@
   function undoFlip(save, gameId) {
     const F = save.flip, t = F.last;
     if (!t || t.id !== gameId || flipOn(F.game)) return save;
-    const people = F.people.map((x) => { const r = t.rows.find((y) => y[0] === x.id); return r ? Object.assign({}, x, { sum: x.sum - r[1] }) : x; }).filter((x) => !x.out || x.sum !== 0);
+    const people = F.people.map((x) => { const r = t.rows.find((y) => y[0] === x.id), m = (t.tops || []).find((y) => y[0] === x.id); return r ? Object.assign({}, x, { sum: x.sum - r[1] }, m ? { top: m[1] } : {}) : x; }).filter((x) => !x.out || x.sum !== 0);
     return clearFlip(withFlip(save, { people, last: null, history: F.history.filter((h) => h.id !== t.id) }));
   }
 
@@ -1557,7 +1624,7 @@
     if (ok && now >= FC.people.min && now <= FC.people.max) {
       // 合計が0でない収支は壊れているので、全員0から始める
       const zero = sum(list.map((x) => x.sum)) === 0;
-      F.people = list.map((x) => ({ id: x.id, name: x.name, sum: zero ? x.sum : 0, out: x.out }));
+      F.people = list.map((x) => ({ id: x.id, name: x.name, sum: zero ? x.sum : 0, out: x.out, top: int(x.top) && x.top >= 0 ? x.top : -1 }));
       F.next = Math.max(int(r.next) ? r.next : 1, ...list.map((x) => x.id + 1));
     }
     const rowsOk = (v, n) => Array.isArray(v) && v.length >= FC.people.min && v.every((x) => Array.isArray(x) && x.length === n && int(x[0]) && int(x[n - 1])) && sum(v.map((x) => x[n - 1])) === 0;
@@ -1570,7 +1637,10 @@
         delete x.ids; delete x.payers;
         return x;
       });
-    if (r.last && typeof r.last.id === 'string' && rowsOk(r.last.rows, 2) && r.last.rows.every((x) => x[1] === 0 || F.people.some((y) => y.id === x[0]))) F.last = { id: r.last.id, rows: r.last.rows };
+    // 最高獲得を記録していなかった頃は、残っている履歴の中から求める
+    for (const x of F.people) if (x.top < 0) x.top = Math.max(0, ...F.history.map((h) => (h.name === x.name ? h.delta : h.result === 'reverse' && h.payers && h.payers.includes(x.name) ? h.pay : 0)));
+    F.history = F.history.map((h) => (['who', 'run'].every((k) => !(k in h) || (int(h[k]) && h[k] > 0)) ? h : withoutRun(h)));
+    if (r.last && typeof r.last.id === 'string' && rowsOk(r.last.rows, 2) && r.last.rows.every((x) => x[1] === 0 || F.people.some((y) => y.id === x[0]))) { F.last = { id: r.last.id, rows: r.last.rows }; if (Array.isArray(r.last.tops) && r.last.tops.every((x) => Array.isArray(x) && int(x[0]) && int(x[1]) && x[1] >= 0)) F.last.tops = r.last.tops; }
     const good = validFlipGame(r.game, F, rowsOk, ends) ? r.game : null, old = good && (good.finished || flipOn(good));
     // 払う人を選べなかった頃のゲームは、ほかの参加者の全員が払う人として続ける。回す前なら、払う人を選ぶところから
     const g = good && !good.payers ? Object.assign({}, good, { payers: old && !good.finished ? flipOthers(F, good.winner) : [], all: !!old }) : good, t = g && g.table, same = !!t && Array.isArray(t.cells) && t.cells.every(flipCan) && t.cells.includes('stop') && validWidths(t.w, t.cells.length);
@@ -1581,7 +1651,11 @@
       // 盤が変わっても、回転前に保存した結果のまま決まるようにする。そのマスがなくなっていれば、回す前に戻す
       const { cells } = flipTable(F.game, p.wheel), i = cells[p.index] === p.cell ? p.index : cells.indexOf(p.cell);
       if (i !== p.index) F.game = Object.assign({}, F.game, { pending: i < 0 ? null : Object.assign({}, p, { index: i }) });
+      const q = F.game.pending;
+      if (q && 'omen' in q && !validOmen(q.omen, goodFlip(q.wheel, [q.cell], F.game.shield)[0])) F.game = Object.assign({}, F.game, { pending: withoutOmen(q) });
     }
+    const f = F.game.finished;
+    if (f && !(int(f.run) && f.run > 0 && Array.isArray(f.tops) && f.tops.every(int))) F.game = Object.assign({}, F.game, { finished: Object.assign({}, f, { run: 1, tops: [] }) });
     if (!same && !F.game.pending) F.game = Object.assign({}, F.game, { rotation: offBorder(F.game.rotation, flipTable(F.game).w) });
     // 始める前のゲームは、いつも今の設定に合わせる
     if (!flipOn(F.game) && !F.game.finished && (F.game.base !== F.settings.base || F.game.limit !== F.settings.limit)) F.game = newFlipGame(F.settings, F.game.rotation, F.game);
@@ -1605,13 +1679,15 @@
    * 設定・履歴・記録・進行中ゲームを1つにまとめ、常に一括で書き込む。
    * 「結果の確定」と「合計への加算」がずれて保存されることを防ぐため。 */
   /** games・plus・sum は実績の集計用（集計を始めてからのゲームだけを数える） */
-  /** sum はルーレット分だけ。all は報酬込みの [ゲーム数, 合計]。shows は演出ごとの [出た回数, 確変に入った回数] */
-  const newRecords = () => ({ total: 0, best: 0, games: 0, plus: 0, sum: 0, all: [0, 0], shows: Object.fromEntries(Object.keys(CONFIG.shows).map((k) => [k, [0, 0]])) });
+  /** sum はルーレット分だけ。all は報酬込みの [ゲーム数, 合計]。top は1ゲームの最高点（報酬込み。記録がなければ null）。shows は演出ごとの [出た回数, 確変に入った回数] */
+  const newRecords = () => ({ total: 0, best: 0, games: 0, plus: 0, sum: 0, all: [0, 0], top: null, shows: Object.fromEntries(Object.keys(CONFIG.shows).map((k) => [k, [0, 0]])) });
+  const isVolume = (v) => Number.isInteger(v) && v >= 0 && v < CONFIG.volumes;
+  const isOmenStyle = (v) => typeof v === 'string' && Object.keys(CONFIG.omen).includes(v);
   const isShow = (k) => typeof k === 'string' && Object.keys(CONFIG.shows).includes(k);
 
   function newSave() {
     const settings = Object.assign({}, CONFIG.defaults);
-    return { v: 1, settings, history: [], records: newRecords(), game: newGame(settings), rate: newRate(), flip: newFlip(), view: 'chain' };
+    return { v: 1, settings, history: [], records: newRecords(), game: newGame(settings), rate: newRate(), flip: newFlip(), presets: emptyPresets(), view: 'chain' };
   }
 
   function clampBase(v) {
@@ -1626,7 +1702,7 @@
   }
 
   /** 抽選し、結果を pending に入れる。「確変?!」なら演出も選ぶ。分岐先は、タップしたときに commitSpin で決まる。すでに抽選済み・終了済みなら何もしない */
-  function beginSpin(save, forcedIndex) {
+  function beginSpin(save, forcedIndex, wantOmen) {
     const g = save.game;
     if (g.pending || g.finished) return save;
     const w = tableOf(g).w, n = w.length;
@@ -1641,6 +1717,7 @@
       Object.assign(pending, save.settings.vary ? drawShow(g.split) : { show: 'panel', split: g.split.slice(), plain: true });
       pending.slip = drawSlip(pending.show, save.settings.timing);
     }
+    pending.omen = drawOmen(save.settings.omen, goodChain(wheelKey(g), tableOf(g).cells), pending.index, wantOmen);
     return Object.assign({}, save, { game });
   }
 
@@ -1653,6 +1730,7 @@
     if (wait && !Number.isFinite(spot)) return { save, outcome: null };
     const { show, split } = showOf(g), branch = wait ? branchAt(split, spot) : 0;
     const outcome = applyCell(Object.assign({}, g, { pending: null, shows: (g.shows || []).concat(wait ? show : []) }), p.index, branch);
+    outcome.after.steps = (g.steps || []).concat(outcome.cell);
     outcome.after.rotation = stopAngle(p.index, p.offset, tableOf(g).w);
     const next = Object.assign({}, save, { game: outcome.after });
     if (wait) {
@@ -1674,8 +1752,11 @@
         games: R.games + 1, plus: R.plus + (f.delta > 0 ? 1 : 0), sum: R.sum + f.delta,
         all: [R.all[0] + 1, R.all[1] + all],
         shows: R.shows,
+        top: R.top === null ? all : Math.max(R.top, all),
       };
-      if (R.best > 0 && a.chain > R.best) a.finished = Object.assign({}, f, { newBest: true });
+      // 自己ベスト。比べる記録がない最初のゲームには付けない
+      const newBest = R.best > 0 && a.chain > R.best, newTop = R.top !== null && all > 0 && all > R.top;
+      if (newBest || newTop) a.finished = Object.assign({}, f, newBest ? { newBest } : {}, newTop ? { newTop } : {});
     }
     return { save: next, outcome };
   }
@@ -1708,6 +1789,8 @@
     if ('hold' in p && !CONFIG.hold.includes(p.hold)) delete p.hold;
     if ('timing' in p && !Object.keys(CONFIG.timing).includes(p.timing)) delete p.timing;
     if ('limit' in p && !CONFIG.limits.includes(p.limit)) delete p.limit;
+    if ('volume' in p && !isVolume(p.volume)) delete p.volume;
+    if ('omen' in p && !isOmenStyle(p.omen)) delete p.omen;
     if ('spread' in p) { p.spread = clampSpread(p.spread); if (p.spread === null) delete p.spread; }
     if ('avg' in p && p.avg !== null && !Number.isFinite(p.avg)) delete p.avg;
     if ('spread' in p && !('avg' in p) && save.settings.avg === null) p.avg = analyze(save.settings).avg;
@@ -1721,14 +1804,14 @@
   /** 報酬を「基準ポイントの0〜100倍」で保存していた頃の値か */
   const oldTimes = (v) => Number.isInteger(v) && v >= 0 && v <= 100;
 
-  /** 壊れた保存データや古い形式でも動くように整える */
-  function sanitize(raw) {
-    const s = newSave();
-    if (!raw || typeof raw !== 'object' || raw.v !== 1) return s;
-    const r = raw.settings || {};
-    for (const k of ['kakuhen', 'vary', 'sound', 'vibrate', 'short', 'auto']) {
+  /** 連チャンと演出・音の設定 r を整えて、s.settings に入れる */
+  function sanitizeChain(r, s) {
+    for (const k of ['kakuhen', 'vary', 'vibrate', 'short', 'auto', 'climax']) {
       if (typeof r[k] === 'boolean') s.settings[k] = r[k];
     }
+    if (isVolume(r.volume)) s.settings.volume = r.volume;
+    else if (r.sound === false) s.settings.volume = 0;      // 音がオン・オフの2つだった頃の設定。オンは「中」になる
+    if (isOmenStyle(r.omen)) s.settings.omen = r.omen;
     if (typeof r.timing === 'string' && Object.keys(CONFIG.timing).includes(r.timing)) s.settings.timing = r.timing;
     if (CONFIG.limits.includes(r.limit)) s.settings.limit = r.limit;
     if (typeof r.base === 'number' && clampBase(r.base) !== null) s.settings.base = clampBase(r.base);
@@ -1742,6 +1825,62 @@
     sanitizeItems(r, s.settings);
     if (typeof r.avg === 'number' && Number.isFinite(r.avg)) s.settings.avg = r.avg;
     normalizeTuning(s.settings);
+  }
+
+  /* ---------------- 設定の保存と呼び出し ----------------
+   * 3つのルーレットごとに、確率と点数に関わる設定だけを、名前を付けて保存する。presets[種類][番号] = null か { name, s: 設定 } */
+  const PRESET_KEYS = {
+    chain: ['base', 'limit', 'kakuhen', 'bonus', 'hold', 'avg', 'spread', 'items', 'pins', 'split', 'timing'],
+    rate: ['min', 'max', 'mean', 'spread', 'values', 'pins', 'step'],
+    flip: ['base', 'limit', 'avg', 'spread', 'turns', 'items', 'pins'],
+  };
+  const settingsOf = (save, view) => (view === 'chain' ? save.settings : save[view].settings);
+  const emptyPresets = () => ({ chain: [null, null, null], rate: [null, null, null], flip: [null, null, null] });
+  const presetName = (v) => [...String(v).replace(/\s+/g, ' ').trim()].slice(0, CONFIG.presets.name).join('').trim();
+  /** 今の設定のうち、保存する分だけの写し */
+  function presetOf(save, view) {
+    const s = settingsOf(save, view), out = {};
+    for (const k of PRESET_KEYS[view]) out[k] = s[k] === undefined ? null : JSON.parse(JSON.stringify(s[k]));
+    return out;
+  }
+  /** 保存した設定を、今の形式に整えたもの。壊れた値は標準に戻る。保存しない設定（音・払う人のモードなど）は今のまま */
+  function presetSettings(save, view, raw) {
+    const now = settingsOf(save, view), part = {};
+    for (const k of PRESET_KEYS[view]) part[k] = raw[k];
+    if (view === 'rate') return sanitizeRate({ settings: part }).settings;
+    if (view === 'flip') return Object.assign(sanitizeFlip({ settings: part }).settings, { pay: now.pay });
+    const t = { settings: Object.assign({}, CONFIG.defaults) };
+    sanitizeChain(part, t);
+    for (const k of Object.keys(now)) if (!PRESET_KEYS.chain.includes(k)) t.settings[k] = now[k];
+    return t.settings;
+  }
+  const isSlot = (i) => Number.isInteger(i) && i >= 0 && i < CONFIG.presets.max;
+  const withPreset = (save, view, i, x) => Object.assign({}, save, { presets: Object.assign({}, save.presets, { [view]: save.presets[view].map((y, j) => (j === i ? x : y)) }) });
+  const savePreset = (save, view, i, name) => (isSlot(i) ? withPreset(save, view, i, { name: presetName(name) || `設定${i + 1}`, s: presetOf(save, view) }) : save);
+  const removePreset = (save, view, i) => (isSlot(i) ? withPreset(save, view, i, null) : save);
+  /** ゲームの途中は呼び出せない */
+  const presetLocked = (save, view) => (view === 'chain' ? inProgress(save.game) : view === 'flip' ? flipOn(save.flip.game) : !!save.rate.pending);
+  function loadPreset(save, view, i) {
+    const x = isSlot(i) && save.presets[view][i];
+    if (!x || presetLocked(save, view)) return save;
+    const s = presetSettings(save, view, x.s);
+    return view === 'chain' ? withSettings(save, s) : view === 'rate' ? withRate(save, s) : withFlipSettings(save, s);
+  }
+  function sanitizePresets(raw) {
+    const out = emptyPresets();
+    for (const view of Object.keys(out)) {
+      const v = raw && Array.isArray(raw[view]) ? raw[view] : [];
+      out[view] = out[view].map((_, i) => { const x = v[i]; return x && typeof x.name === 'string' && presetName(x.name) === x.name && x.name && x.s && typeof x.s === 'object' && !Array.isArray(x.s) ? { name: x.name, s: x.s } : null; });
+    }
+    return out;
+  }
+
+  /** 壊れた保存データや古い形式でも動くように整える */
+  function sanitize(raw) {
+    const s = newSave();
+    if (!raw || typeof raw !== 'object' || raw.v !== 1) return s;
+    sanitizeChain(raw.settings || {}, s);
+    s.presets = sanitizePresets(raw.presets);
     if (Array.isArray(raw.history)) {
       s.history = raw.history.filter((h) => h && typeof h.id === 'string'
         && ['stop', 'reverse', 'zero', 'complete'].includes(h.result)
@@ -1755,6 +1894,9 @@
     if ([rec.games, rec.plus, rec.sum].every(Number.isFinite) && rec.games >= rec.plus && rec.plus >= 0) {
       s.records.games = rec.games; s.records.plus = rec.plus; s.records.sum = rec.sum;
     }
+    // 最高点を記録していなかった頃は、残っている履歴の中から求める
+    if ('top' in rec) s.records.top = Number.isFinite(rec.top) ? rec.top : null;
+    else if (s.history.length && s.records.games) s.records.top = Math.max(...s.history.map((h) => h.delta + h.reward));
     if (Array.isArray(rec.all) && rec.all.length === 2 && rec.all.every(Number.isFinite) && rec.all[0] >= 0) s.records.all = rec.all.slice();
     if (rec.shows && typeof rec.shows === 'object') for (const k of Object.keys(s.records.shows)) {
       const x = rec.shows[k];
@@ -1773,7 +1915,7 @@
       if (inProgress(s.game) || s.game.finished) s.game = Object.assign({}, s.game, { split: [1000, 0, 0] });
       else s.game = newGame(s.settings, s.game.rotation);
     }
-    s.game = Object.assign({}, s.game, { shows: Array.isArray(s.game.shows) ? s.game.shows.filter(isShow).slice(0, 10) : [] });
+    s.game = Object.assign({}, s.game, { shows: Array.isArray(s.game.shows) ? s.game.shows.filter(isShow).slice(0, 10) : [], steps: Array.isArray(s.game.steps) ? s.game.steps.filter((k) => canUse('normal', k)).slice(0, 10) : [] });
     // 報酬ができる前の形式：途中のゲームは報酬0のまま最後まで続け、まだ始めていなければ今の設定で作り直す
     if (oldTimes(s.game.reward) && s.game.bonus === undefined) s.game = Object.assign({}, s.game, { bonus: s.game.base * s.game.reward });      // 倍率で決めていた頃のゲームは、同じ額のまま続ける
     delete s.game.reward;
@@ -1785,6 +1927,8 @@
     // 分岐先を回転前に決めていた頃の形式：タップで決めるので使わない
     const p = s.game.pending;
     if (p && ('branch' in p || !validShow(p))) s.game = Object.assign({}, s.game, { pending: { id: p.id, index: p.index, offset: p.offset } });
+    const q = s.game.pending;
+    if (q && 'omen' in q && !validOmen(q.omen, goodChain(wheelKey(s.game), tableOf(s.game).cells)[q.index])) s.game = Object.assign({}, s.game, { pending: withoutOmen(q) });
     return s;
   }
 
@@ -1828,6 +1972,7 @@
 
   return {
     CONFIG, multOf, canUse, randomInt, randomOffset, drawIndex, wheelKey, tableOf, continueRate,
+    OMENS, omenTable, goodChain, goodFlip, goodShare, settingsOf, presetSettings, presetLocked, savePreset, loadPreset, removePreset, presetName,
     BRANCHES, splitOf, branchAt, showTable, showOf, drawSlip, randomSpot, waitsTap, cellGeo, pointerAt, analyze, rewardStats, outlook, totalIf, avgRange, editChain, editSplit,
     stopAngle, indexAt, spinEnd, spinEase, newGame, inProgress, applyCell, themeOf, expectedValue,
     rateTable, rateMeanRange, stepOf, changeRate, editRate, beginRate, commitRate, clearRate,
