@@ -99,12 +99,13 @@
     delete draft[pid];
     return Object.assign(put(s, { t, k: 'out', p: pid, v }), { draft });
   }
-  /** 入力した記録の金額を直す。上限超過の印は、追加したときの判断なので、直しても超えたままのときだけ残す */
+  /** 入力した記録の金額を直す。増やして上限を超えたら「上限超過」の印を付け、印のある記録は超えた分を直して、超えなくなれば消す */
   function editEntry(s, n, v) {
     const e = entry(s, n);
     if (!e || (e.k !== 'in' && e.k !== 'out') || amount(v, e.k === 'in' ? 1 : 0) === null || e.v === v) return s;
     const x = Object.assign({}, e, { v });
-    if (e.over) { const over = Math.max(0, e.over + v - e.v); if (over) x.over = over; else delete x.over; }
+    const over = e.k !== 'in' ? 0 : e.over ? Math.max(0, e.over + v - e.v) : v > e.v ? overBy(s, e.p, v - e.v) : 0;
+    if (over) x.over = over; else delete x.over;
     return Object.assign({}, s, { log: s.log.map((y) => (y === e ? x : y)) });
   }
   function removeEntry(s, n) {

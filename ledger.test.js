@@ -226,6 +226,10 @@ test('セッション：途中参加・再バイイン・名前の変更・記�
   assert.equal(x.over, 1000);
   assert.equal(K.editEntry(o, x.n, 2500).log.at(-1).over, 500);
   assert.equal('over' in K.editEntry(o, x.n, 2000).log.at(-1), false);
+  // 印のない記録も、増やして上限を超えたら印が付き、戻せば消える
+  const one = K.addIn(Object.assign({}, o, { log: [] }), x.p, 3000, 1), up = K.editEntry(one, one.log[0].n, 8000), room = K.rowOf(one, x.p).left;
+  assert.equal(up.log[0].over, 5000 - room);
+  assert.equal('over' in K.editEntry(up, up.log[0].n, 3000).log[0], false);
   // 使えない値では変わらない
   for (const v of [0, -1, 1.5, NaN, 10000000, '12a', null]) assert.equal(K.editEntry(o, x.n, v), o, `${v}`);
   // 記録のない人だけを外せる
